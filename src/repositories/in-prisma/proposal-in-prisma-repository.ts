@@ -553,7 +553,18 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
         OR: whatsappTerms(query.whatsapp).map((term) => ({ whatsapp: { contains: term } })),
       }),
       ...(query.approved !== undefined && { approved: query.approved }),
-      ...(query.minAmount !== undefined && { totalAmount: { gte: query.minAmount } }),
+      ...((query.minAmount !== undefined || query.maxAmount !== undefined) && {
+        totalAmount: {
+          ...(query.minAmount !== undefined && { gte: query.minAmount }),
+          ...(query.maxAmount !== undefined && { lte: query.maxAmount }),
+        },
+      }),
+      ...(query.createdAt && {
+        createdAt: {
+          gte: query.createdAt.gte,
+          ...(query.createdAt.lt ? { lt: query.createdAt.lt } : {}),
+        },
+      }),
       ...(query.range && {
         startDate: { gte: query.range.gte, lt: query.range.lt },
       }),
@@ -568,6 +579,7 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
       startDate: true,
       totalAmount: true,
       approved: true,
+      createdAt: true,
     };
 
     if (query.take === undefined) {
@@ -602,6 +614,13 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
     if (query.minAmount !== undefined) {
       filters.push(Prisma.sql`totalAmount >= ${query.minAmount}`);
     }
+    if (query.maxAmount !== undefined) {
+      filters.push(Prisma.sql`totalAmount <= ${query.maxAmount}`);
+    }
+    if (query.createdAt) {
+      filters.push(Prisma.sql`createdAt >= ${query.createdAt.gte}`);
+      if (query.createdAt.lt) filters.push(Prisma.sql`createdAt < ${query.createdAt.lt}`);
+    }
     if (query.completeClientName) {
       filters.push(Prisma.sql`completeClientName LIKE ${containsLike(query.completeClientName)}`);
     }
@@ -631,11 +650,15 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
     }));
   }
 
-  async summarizeWindow(query: { venueId: string; range?: { gte: Date; lt: Date } }) {
+  async summarizeWindow(query: { venueId: string; range?: { gte: Date; lt: Date }; createdAt?: { gte: Date; lt?: Date } }) {
     const filters: Prisma.Sql[] = [Prisma.sql`venueId = ${query.venueId}`];
     if (query.range) {
       filters.push(Prisma.sql`startDate >= ${query.range.gte}`);
       filters.push(Prisma.sql`startDate < ${query.range.lt}`);
+    }
+    if (query.createdAt) {
+      filters.push(Prisma.sql`createdAt >= ${query.createdAt.gte}`);
+      if (query.createdAt.lt) filters.push(Prisma.sql`createdAt < ${query.createdAt.lt}`);
     }
 
     const rows = await this.prisma.$queryRaw<Array<{ day: string; amount: number | null; maxAmount: number | null }>>(Prisma.sql`

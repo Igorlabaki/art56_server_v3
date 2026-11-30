@@ -1,10 +1,26 @@
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error";
 import { proposalListRange, ProposalListRange } from "../../../functions/wall-clock-datetime";
-import { ListProposalDbQuery, ProposalListDailyBucket, ProposalListRow, ProposalListStatus, ProposalRepositoryInterface, ProposalWindowDailyAmount } from "../../../repositories/interface/proposal-repository-interface";
+import { ListProposalDbQuery, ProposalCreatedAtBound, ProposalListDailyBucket, ProposalListRow, ProposalListStatus, ProposalRepositoryInterface, ProposalWindowDailyAmount } from "../../../repositories/interface/proposal-repository-interface";
 import { VenueRepositoryInterface } from "../../../repositories/interface/venue-repository-interface";
 import { ListProposalRequestQuerySchema } from "../../../zod/proposal/list-proposal-query-schema";
 
 const PAGE_SIZE = 10;
+const DAY_MS = 86_400_000;
+
+function creationBound(days: number, anchor: Date): ProposalCreatedAtBound {
+  return { gte: new Date(anchor.getTime() - days * DAY_MS) };
+}
+
+function yearEarlier(anchor: Date): Date {
+  const copy = new Date(anchor.getTime());
+  copy.setUTCFullYear(copy.getUTCFullYear() - 1);
+  return copy;
+}
+
+function earlierCreationBound(days: number, now: Date): ProposalCreatedAtBound {
+  const end = yearEarlier(now);
+  return { gte: new Date(end.getTime() - days * DAY_MS), lt: end };
+}
 
 function withStatus(row: ProposalListRow): ProposalListRow & { status: ProposalListStatus } {
   return {
@@ -139,6 +155,22 @@ class ListProposalUseCase {
       return emptyList(params.page, params.summary, null);
     }
 
+    if (
+      params.minAmount !== undefined
+      && params.maxAmount !== undefined
+      && params.minAmount > params.maxAmount
+    ) {
+      return emptyList(params.page, params.summary, range);
+    }
+
+    const now = new Date();
+    const createdAt = params.createdWithinDays === undefined
+      ? undefined
+      : creationBound(params.createdWithinDays, now);
+    const earlierCreatedAt = params.createdWithinDays === undefined
+      ? undefined
+      : earlierCreationBound(params.createdWithinDays, now);
+
     const query: ListProposalDbQuery = {
       venueId: params.venueId,
       completeClientName: params.completeClientName,
@@ -146,6 +178,8 @@ class ListProposalUseCase {
       whatsapp: params.whatsapp,
       approved: params.approved,
       minAmount: params.minAmount,
+      maxAmount: params.maxAmount,
+      ...(createdAt ? { createdAt } : {}),
       range: range ?? undefined,
       sortBy: params.sortBy,
       sortDir: params.sortDir,
@@ -162,15 +196,25 @@ class ListProposalUseCase {
       whatsapp: query.whatsapp,
       approved: query.approved,
       minAmount: query.minAmount,
+      maxAmount: query.maxAmount,
+      ...(query.createdAt ? { createdAt: query.createdAt } : {}),
       range: query.range,
       sortBy: query.sortBy,
       sortDir: query.sortDir,
     };
     const earlier = previousYearRange(params);
     const earlierRange = earlier !== "invalid-day" && earlier !== null ? earlier : undefined;
-    const earlierSummaryQuery = earlierRange ? { ...summaryQuery, range: earlierRange } : null;
-    const windowQuery = { venueId: query.venueId, range: query.range };
-    const earlierWindowQuery = earlierRange ? { venueId: query.venueId, range: earlierRange } : null;
+    const earlierSummaryQuery = earlierRange
+      ? { ...summaryQuery, range: earlierRange, ...(earlierCreatedAt ? { createdAt: earlierCreatedAt } : {}) }
+      : null;
+    const windowQuery = {
+      venueId: query.venueId,
+      range: query.range,
+      ...(createdAt ? { createdAt } : {}),
+    };
+    const earlierWindowQuery = earlierRange
+      ? { venueId: query.venueId, range: earlierRange, ...(earlierCreatedAt ? { createdAt: earlierCreatedAt } : {}) }
+      : null;
     const [{ items, total }, buckets, windowRows, earlierBuckets, earlierWindowRows] = await Promise.all([
       this.proposalRepository.list(query),
       params.summary ? this.proposalRepository.summarize(summaryQuery) : Promise.resolve(null),

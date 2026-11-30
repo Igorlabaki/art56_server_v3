@@ -15,7 +15,7 @@ export const listProposalRequestQuerySchema = z.object({
     year: z.preprocess(blankToUndefined, z.coerce.number().int().optional()),
     day: z.preprocess(blankToUndefined, z.coerce.number().int().min(1).max(31).optional()),
     page: z.preprocess(blankToUndefined, z.coerce.number().int().min(1).optional()),
-    sortBy: z.enum(["startDate", "totalAmount", "status"]).default("startDate"),
+    sortBy: z.enum(["startDate", "totalAmount", "status", "createdAt"]).default("startDate"),
     sortDir: z.enum(["asc", "desc"]).default("asc"),
     approved: z.preprocess(
         blankToUndefined,
@@ -24,6 +24,14 @@ export const listProposalRequestQuerySchema = z.object({
     minAmount: z.preprocess(
         blankToUndefined,
         z.coerce.number().finite().nonnegative().optional(),
+    ),
+    maxAmount: z.preprocess(
+        blankToUndefined,
+        z.coerce.number().finite().nonnegative().optional(),
+    ),
+    createdWithinDays: z.preprocess(
+        blankToUndefined,
+        z.coerce.number().int().optional(),
     ),
     summary: z.preprocess(
         blankToUndefined,
@@ -42,6 +50,19 @@ export const listProposalRequestQuerySchema = z.object({
             code: z.ZodIssueCode.custom,
             message: "Resumo exige pagina",
             path: ["summary"],
+        });
+    }
+    if (
+        value.createdWithinDays !== undefined
+        && value.createdWithinDays !== 7
+        && value.createdWithinDays !== 15
+        && value.createdWithinDays !== 30
+        && value.createdWithinDays !== 60
+    ) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: "Idade do orcamento invalida",
+            path: ["createdWithinDays"],
         });
     }
 });
