@@ -1,10 +1,23 @@
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error";
 import { proposalListRange, ProposalListRange } from "../../../functions/wall-clock-datetime";
-import { ListProposalDbQuery, ProposalListDailyBucket, ProposalListRow, ProposalListStatus, ProposalRepositoryInterface, ProposalWindowDailyAmount } from "../../../repositories/interface/proposal-repository-interface";
+import { ListProposalDbQuery, ProposalCreationWindow, ProposalListDailyBucket, ProposalListRow, ProposalListStatus, ProposalRepositoryInterface, ProposalWindowDailyAmount } from "../../../repositories/interface/proposal-repository-interface";
 import { VenueRepositoryInterface } from "../../../repositories/interface/venue-repository-interface";
 import { ListProposalRequestQuerySchema } from "../../../zod/proposal/list-proposal-query-schema";
 
 const PAGE_SIZE = 10;
+const DAY_MS = 86_400_000;
+
+function utcYearEarlier(date: Date): Date {
+  const shifted = new Date(date.getTime());
+  shifted.setUTCFullYear(shifted.getUTCFullYear() - 1);
+  return shifted;
+}
+
+function creationWindow(days: 7 | 15 | 30 | 60, now: Date, previousYear: boolean): ProposalCreationWindow {
+  const end = previousYear ? utcYearEarlier(now) : now;
+  const gte = new Date(end.getTime() - days * DAY_MS);
+  return previousYear ? { gte, lt: end } : { gte };
+}
 
 function withStatus(row: ProposalListRow): ProposalListRow & { status: ProposalListStatus } {
   return {
@@ -139,6 +152,10 @@ class ListProposalUseCase {
       return emptyList(params.page, params.summary, null);
     }
 
+    const now = new Date();
+    const createdAt = params.createdWithinDays
+      ? creationWindow(params.createdWithinDays, now, false)
+      : undefined;
     const query: ListProposalDbQuery = {
       venueId: params.venueId,
       completeClientName: params.completeClientName,
@@ -147,6 +164,7 @@ class ListProposalUseCase {
       approved: params.approved,
       minAmount: params.minAmount,
       range: range ?? undefined,
+      createdAt,
       sortBy: params.sortBy,
       sortDir: params.sortDir,
       ...(params.page !== undefined && {
@@ -163,14 +181,30 @@ class ListProposalUseCase {
       approved: query.approved,
       minAmount: query.minAmount,
       range: query.range,
+      createdAt: query.createdAt,
       sortBy: query.sortBy,
       sortDir: query.sortDir,
     };
     const earlier = previousYearRange(params);
     const earlierRange = earlier !== "invalid-day" && earlier !== null ? earlier : undefined;
-    const earlierSummaryQuery = earlierRange ? { ...summaryQuery, range: earlierRange } : null;
-    const windowQuery = { venueId: query.venueId, range: query.range };
-    const earlierWindowQuery = earlierRange ? { venueId: query.venueId, range: earlierRange } : null;
+    const earlierCreatedAt = params.createdWithinDays
+      ? creationWindow(params.createdWithinDays, now, true)
+      : undefined;
+    const earlierSummaryQuery = earlierRange
+      ? { ...summaryQuery, range: earlierRange, createdAt: earlierCreatedAt }
+      : null;
+    const windowQuery = {
+      venueId: query.venueId,
+      range: query.range,
+      ...(query.createdAt ? { createdAt: query.createdAt } : {}),
+    };
+    const earlierWindowQuery = earlierRange
+      ? {
+        venueId: query.venueId,
+        range: earlierRange,
+        ...(earlierCreatedAt ? { createdAt: earlierCreatedAt } : {}),
+      }
+      : null;
     const [{ items, total }, buckets, windowRows, earlierBuckets, earlierWindowRows] = await Promise.all([
       this.proposalRepository.list(query),
       params.summary ? this.proposalRepository.summarize(summaryQuery) : Promise.resolve(null),

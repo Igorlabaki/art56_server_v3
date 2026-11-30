@@ -46,6 +46,7 @@ export interface ProposalListRow {
   startDate: Date;
   totalAmount: number;
   approved: boolean;
+  createdAt: Date;
 }
 
 export interface ItemListProposalResponse extends ProposalListRow {
@@ -65,9 +66,15 @@ export interface ProposalWindowDailyAmount {
   maxAmount: number;
 }
 
+export interface ProposalCreationWindow {
+  gte: Date;
+  lt?: Date;
+}
+
 export interface ProposalWindowQuery {
   venueId: string;
   range?: { gte: Date; lt: Date };
+  createdAt?: ProposalCreationWindow;
 }
 
 export interface ListProposalDbQuery {
@@ -78,7 +85,8 @@ export interface ListProposalDbQuery {
   approved?: boolean;
   minAmount?: number;
   range?: { gte: Date; lt: Date };
-  sortBy: "startDate" | "totalAmount" | "status";
+  createdAt?: ProposalCreationWindow;
+  sortBy: "startDate" | "totalAmount" | "status" | "createdAt";
   sortDir: "asc" | "desc";
   skip?: number;
   take?: number;

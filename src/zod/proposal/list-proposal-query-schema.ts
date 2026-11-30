@@ -15,7 +15,7 @@ export const listProposalRequestQuerySchema = z.object({
     year: z.preprocess(blankToUndefined, z.coerce.number().int().optional()),
     day: z.preprocess(blankToUndefined, z.coerce.number().int().min(1).max(31).optional()),
     page: z.preprocess(blankToUndefined, z.coerce.number().int().min(1).optional()),
-    sortBy: z.enum(["startDate", "totalAmount", "status"]).default("startDate"),
+    sortBy: z.enum(["startDate", "totalAmount", "status", "createdAt"]).default("startDate"),
     sortDir: z.enum(["asc", "desc"]).default("asc"),
     approved: z.preprocess(
         blankToUndefined,
@@ -25,6 +25,10 @@ export const listProposalRequestQuerySchema = z.object({
         blankToUndefined,
         z.coerce.number().finite().nonnegative().optional(),
     ),
+    createdWithinDays: z.preprocess(
+        blankToUndefined,
+        z.enum(["7", "15", "30", "60"]).optional(),
+    ).transform((value) => (value === undefined ? undefined : Number(value) as 7 | 15 | 30 | 60)),
     summary: z.preprocess(
         blankToUndefined,
         z.enum(["true", "false"]).optional(),

@@ -3,16 +3,19 @@ import { HttpResourceNotFoundError } from "../../errors/errors-type/http-resourc
 import { HttpTokenError } from "../../errors/errors-type/http-token-error";
 import { UserVenuePermissionRepositoryInterface } from "../../repositories/interface/user-venue-permission-repository-interface";
 import { VenueRepositoryInterface } from "../../repositories/interface/venue-repository-interface";
+import type { Venue } from "@prisma/client";
 
 export type PricePermission = "VIEW_VENUE_PRICES" | "EDIT_VENUE_PRICES";
 
-export class VenuePriceAuthorizer {
+export class VenuePriceAuthorizer<T extends Pick<Venue, "organizationId"> = Venue> {
     constructor(
-        private venueRepository: Pick<VenueRepositoryInterface, "getById">,
+        private venueRepository: {
+            getById(params: Parameters<VenueRepositoryInterface["getById"]>[0]): Promise<T | null>;
+        },
         private permissionRepository: Pick<UserVenuePermissionRepositoryInterface, "getUserVenuePermission">,
     ) {}
 
-    async assert(userId: string | undefined, venueId: string, permission: PricePermission) {
+    async assert(userId: string | undefined, venueId: string, permission: PricePermission, additionalPermission?: "VIEW_VENUE_INFO") {
         if (!userId) {
             throw new HttpTokenError();
         }
@@ -33,8 +36,9 @@ export class VenuePriceAuthorizer {
             .map((item) => item.trim())
             .filter(Boolean);
 
-        if (!granted.includes(permission)) {
+        if (!granted.includes(permission) || (additionalPermission && !granted.includes(additionalPermission))) {
             throw new HttpForbiddenError("Voce nao tem permissao de precos neste espaco.");
         }
+        return venue;
     }
 }

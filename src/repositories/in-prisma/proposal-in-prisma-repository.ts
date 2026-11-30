@@ -1,5 +1,5 @@
 import { Prisma, PrismaClient, Proposal } from "@prisma/client"
-import { AdsReportProposalRow, EventOriginReportRow, EventProfileReportRow, LeadTimeReportRow, ListProposalDbQuery, ProposalListDailyBucket, ProposalListRow, ReportProposalWhere, ServiceAdherenceReportRow } from "../interface/proposal-repository-interface";
+import { AdsReportProposalRow, EventOriginReportRow, EventProfileReportRow, LeadTimeReportRow, ListProposalDbQuery, ProposalListDailyBucket, ProposalListRow, ProposalWindowQuery, ReportProposalWhere, ServiceAdherenceReportRow } from "../interface/proposal-repository-interface";
 import { UpdateProposalInDbParam } from "../../zod/proposal/update-proposal-in-db-params-schema";
 import { CreateProposalInDbParams, ImageChoiceUpdate, MonthlyRevenueAnalysisParams, MonthProposalDataCount, ProposalPresentationRecord, ProposalRepositoryInterface, ProposalWithRelations, TrafegoCountResponse, TrafficSourceTypes, UpdateProposalServices, VenueImagesForChoice, VenueImagesForReorder } from "../interface/proposal-repository-interface"
 import { GetTrafficCountVenueDbSchema } from "../../zod/venue/get-venue-traffic-count-db-schema";
@@ -557,6 +557,12 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
       ...(query.range && {
         startDate: { gte: query.range.gte, lt: query.range.lt },
       }),
+      ...(query.createdAt && {
+        createdAt: {
+          gte: query.createdAt.gte,
+          ...(query.createdAt.lt ? { lt: query.createdAt.lt } : {}),
+        },
+      }),
     };
     const orderField = query.sortBy === "status" ? "approved" : query.sortBy;
     const orderBy = [{ [orderField]: query.sortDir }, { id: "asc" as const }];
@@ -568,6 +574,7 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
       startDate: true,
       totalAmount: true,
       approved: true,
+      createdAt: true,
     };
 
     if (query.take === undefined) {
@@ -612,6 +619,10 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
       const likes = whatsappTerms(query.whatsapp).map((term) => Prisma.sql`whatsapp LIKE ${containsLike(term)}`);
       filters.push(Prisma.sql`(${Prisma.join(likes, " OR ")})`);
     }
+    if (query.createdAt) {
+      filters.push(Prisma.sql`createdAt >= ${query.createdAt.gte}`);
+      if (query.createdAt.lt) filters.push(Prisma.sql`createdAt < ${query.createdAt.lt}`);
+    }
 
     const rows = await this.prisma.$queryRaw<Array<{ day: string; count: bigint; amount: number | null; approved: bigint | number | null }>>(Prisma.sql`
       SELECT DATE_FORMAT(\`startDate\`, '%Y-%m-%d') AS day,
@@ -631,11 +642,15 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
     }));
   }
 
-  async summarizeWindow(query: { venueId: string; range?: { gte: Date; lt: Date } }) {
+  async summarizeWindow(query: ProposalWindowQuery) {
     const filters: Prisma.Sql[] = [Prisma.sql`venueId = ${query.venueId}`];
     if (query.range) {
       filters.push(Prisma.sql`startDate >= ${query.range.gte}`);
       filters.push(Prisma.sql`startDate < ${query.range.lt}`);
+    }
+    if (query.createdAt) {
+      filters.push(Prisma.sql`createdAt >= ${query.createdAt.gte}`);
+      if (query.createdAt.lt) filters.push(Prisma.sql`createdAt < ${query.createdAt.lt}`);
     }
 
     const rows = await this.prisma.$queryRaw<Array<{ day: string; amount: number | null; maxAmount: number | null }>>(Prisma.sql`

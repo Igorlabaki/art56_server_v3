@@ -9,6 +9,7 @@ import { getVenueTrafficCountFactory } from "../use-cases/venue/get-traffic-coun
 import { getVenueAnalysiByMonthFactory } from "../use-cases/venue/get-analysis-by-month-venue/factory-get-analysis-by-month-venue";
 import { listPermittedVenueFactory } from "../use-cases/venue/list-permitted-venues/factory-list-permitted-venue";
 import { makeGetVenueAnalyticsController } from "../use-cases/venue/get-venue-analytics/factory-get-venue-analytics";
+import { getWeekdayPricingFactory } from "../use-cases/venue/weekday-pricing/factory-get-weekday-pricing";
 import multer from "multer";
 import { getWebDataFactory } from "../use-cases/webData/web/factory-get-web-data";
 import { updateVenuePaymentInfoFactory } from "../use-cases/venue/update-payment-info-venue/factory-update-venue";
@@ -188,6 +189,10 @@ venueRoutes.delete("/delete/:venueId",ensureAuthenticate, async (req, res) => {
 venueRoutes.get("/analytics/:venueId",ensureAuthenticate, async (req, res) => {
     const controller = makeGetVenueAnalyticsController();
     await controller.handle(req, res);
+});
+
+venueRoutes.get("/analytics/:venueId/weekday-pricing", ensureAuthenticate, async (req, res) => {
+    await getWeekdayPricingFactory().handle(req as unknown as AuthenticatedRequest, res);
 });
 
 // Relatorios agregados (VIEW_VENUE_ANALYSIS checada no use case)

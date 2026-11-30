@@ -19,6 +19,7 @@ function row(index: number, approved = false): ProposalListRow {
     endDate: new Date("2026-11-02T02:00:00.000Z"),
     totalAmount: 1000 + index,
     approved,
+    createdAt: new Date("2026-11-01T12:00:00.000Z"),
   };
 }
 
@@ -178,6 +179,21 @@ describe("listar orcamentos", () => {
     expect(() => listProposalRequestQuerySchema.parse({ venueId: "venue-1", day: "6" })).toThrow();
     expect(() => listProposalRequestQuerySchema.parse({ venueId: "venue-1", minAmount: "-1" })).toThrow();
     expect(() => listProposalRequestQuerySchema.parse({ venueId: "venue-1", minAmount: "abc" })).toThrow();
+    expect(listProposalRequestQuerySchema.parse({ venueId: "venue-1", createdWithinDays: "7", sortBy: "createdAt" })).toMatchObject({
+      createdWithinDays: 7,
+      sortBy: "createdAt",
+    });
+    expect(listProposalRequestQuerySchema.parse({ venueId: "venue-1", createdWithinDays: "" }).createdWithinDays).toBeUndefined();
+    expect(listProposalRequestQuerySchema.parse({ venueId: "venue-1", createdWithinDays: "60" }).createdWithinDays).toBe(60);
+    for (const invalid of ["14", "abc"]) {
+      let statusCode = 0;
+      try {
+        listProposalRequestQuerySchema.parse({ venueId: "venue-1", createdWithinDays: invalid });
+      } catch (error) {
+        statusCode = handleErrors(error).statusCode;
+      }
+      expect(statusCode).toBe(400);
+    }
     expect(listProposalRequestQuerySchema.parse({ venueId: "venue-1", approved: "false" }).approved).toBe(false);
     expect(parsed.summary).toBe(false);
   });
@@ -283,6 +299,47 @@ describe("filtro por whatsapp", () => {
     const repository = new PrismaProposalRepository(prisma as never);
     await repository.list({ venueId: "venue-1", whatsapp: "8888", sortBy: "startDate", sortDir: "asc" });
     expect(findManyArgs[0].where.OR).toEqual([{ whatsapp: { contains: "8888" } }]);
+  });
+
+  it("repositorio devolve createdAt e corta a idade na lista e nos resumos", async () => {
+    const findManyArgs: Array<{ where: Record<string, unknown>; select: Record<string, boolean>; orderBy: unknown }> = [];
+    const rawQueries: Prisma.Sql[] = [];
+    const prisma = {
+      proposal: {
+        count: vi.fn(async () => 0),
+        findMany: vi.fn(async (args: { where: Record<string, unknown>; select: Record<string, boolean>; orderBy: unknown }) => {
+          findManyArgs.push(args);
+          return [];
+        }),
+      },
+      $queryRaw: vi.fn(async (sql: Prisma.Sql) => {
+        rawQueries.push(sql);
+        return [];
+      }),
+    };
+    const repository = new PrismaProposalRepository(prisma as never);
+    const createdAt = {
+      gte: new Date("2026-11-23T15:00:00.000Z"),
+      lt: new Date("2026-11-30T15:00:00.000Z"),
+    };
+    const query: ListProposalDbQuery = {
+      venueId: "venue-1",
+      sortBy: "createdAt",
+      sortDir: "desc",
+      createdAt,
+    };
+
+    await repository.list({ ...query, skip: 0, take: 10 });
+    await repository.summarize(query);
+    await repository.summarizeWindow({ venueId: "venue-1", createdAt });
+
+    expect(findManyArgs[0].select.createdAt).toBe(true);
+    expect(findManyArgs[0].where.createdAt).toEqual(createdAt);
+    expect(findManyArgs[0].orderBy).toEqual([{ createdAt: "desc" }, { id: "asc" }]);
+    expect(rawQueries[0].sql).toContain("createdAt >= ?");
+    expect(rawQueries[0].sql).toContain("createdAt < ?");
+    expect(rawQueries[1].sql).toContain("createdAt >= ?");
+    expect(rawQueries[1].sql).toContain("createdAt < ?");
   });
 });
 
@@ -406,6 +463,40 @@ describe("resumo da listagem", () => {
     expect(oneDay.data.summary?.monthAmount).toBe(40);
     expect(oneDay.data.summary?.amountMax).toBe(40);
     expect(oneDay.data.summary?.total).toBe(3);
+  });
+
+  it("createdWithinDays corta lista, resumo e valor do mes, e recua um ano", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-30T15:00:00.000Z"));
+    try {
+      const { useCase, listed, summarized, windowCalls } = summaryHarness(november);
+      const response = await useCase.execute({ ...base, page: 1, summary: true, createdWithinDays: 7 });
+      const current = { gte: new Date("2026-11-23T15:00:00.000Z") };
+      const previous = {
+        gte: new Date("2025-11-23T15:00:00.000Z"),
+        lt: new Date("2025-11-30T15:00:00.000Z"),
+      };
+
+      expect(response.data.proposalList[0].createdAt).toEqual(new Date("2026-11-01T12:00:00.000Z"));
+      expect(listed[0].createdAt).toEqual(current);
+      expect(listed[0].take).toBe(10);
+      expect(summarized[0].createdAt).toEqual(current);
+      expect(windowCalls[0].createdAt).toEqual(current);
+      expect(summarized[1].createdAt).toEqual(previous);
+      expect(summarized[1].range).toEqual({
+        gte: new Date("2025-11-01T00:00:00.000Z"),
+        lt: new Date("2025-12-01T00:00:00.000Z"),
+      });
+      expect(windowCalls[1].createdAt).toEqual(previous);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sem createdWithinDays a listagem nao corta createdAt", async () => {
+    const { useCase, listed } = summaryHarness(november);
+    await useCase.execute({ ...base, page: 1, summary: true });
+    expect(listed[0].createdAt).toBeUndefined();
   });
 
   it("summary sem page responde 400 e sem summary a chave nao vem", async () => {
