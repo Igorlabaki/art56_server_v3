@@ -56,7 +56,16 @@ model User {
   refreshToken             RefreshToken[]
   userOrganizations        UserOrganization[]
 
+  platformAdmin             PlatformAdmin?
+
   @@map("user")
+}
+
+model PlatformAdmin {
+  userId String @id
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("platform_admin")
 }
 
 model Organization {
