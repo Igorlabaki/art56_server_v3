@@ -28,13 +28,23 @@ export const DISCOUNT_DENIAL: PermissionDenial = {
     message: "Você não tem permissão para dar desconto neste espaço.",
 };
 
+export const EDIT_PROPOSAL_DENIAL: PermissionDenial = {
+    log: "[proposal-period] edição negada",
+    message: "Sem permissão para editar este orçamento.",
+};
+
 export class ProposalQuoteAuthorizer {
     constructor(
         private venueRepository: Pick<VenueRepositoryInterface, "getById">,
         private permissionRepository: Pick<UserVenuePermissionRepositoryInterface, "getUserVenuePermission">,
     ) {}
 
-    async assert(userId: string | undefined, venueId: string, denial: PermissionDenial = QUOTE_DENIAL): Promise<VenueForAmounts> {
+    async assert(
+        userId: string | undefined,
+        venueId: string,
+        denial: PermissionDenial = QUOTE_DENIAL,
+        allowedPermissions: readonly string[] = QUOTE_PERMISSIONS,
+    ): Promise<VenueForAmounts> {
         if (!userId) {
             throw new HttpTokenError();
         }
@@ -55,7 +65,7 @@ export class ProposalQuoteAuthorizer {
             .map((item) => item.trim())
             .filter(Boolean);
 
-        if (!QUOTE_PERMISSIONS.some((permission) => granted.includes(permission))) {
+        if (!allowedPermissions.some((permission) => granted.includes(permission))) {
             console.error(denial.log, { userId, venueId });
             throw new HttpForbiddenError(denial.message);
         }

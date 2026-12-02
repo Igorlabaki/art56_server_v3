@@ -1,6 +1,7 @@
-import { transformDate } from "../../../functions/transform-date";
+import { requiresExplicitProposalPeriod, resolveProposalPeriod } from "../../../functions/proposal-period";
+import { wallClockDateIsoFromDate } from "../../../functions/wall-clock-datetime";
 import { calcCustomTotalAmount } from "../../../functions/calc-custom-total-amount";
-import { adjustVenueUnitPrice, calcProposalAmounts } from "../../../functions/proposal-amounts";
+import { adjustVenueUnitPrice, calcProposalAmounts, catalogUnitPrice } from "../../../functions/proposal-amounts";
 import { UserRepositoryInterface } from "../../../repositories/interface/user-repository-interface";
 import { UpdateProposalInDbParam } from "../../../zod/proposal/update-proposal-in-db-params-schema";
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error";
@@ -13,9 +14,10 @@ import { UpdateProposalPerPersonRequestParams } from "../../../zod/proposal/upda
 import { calcEventDuration } from "../../../functions/calc-event-duration";
 import { resolveEventCategory } from "../../../functions/event-category";
 import { assertChosenServiceHours, quoteServiceLines, serviceCourtesyMap, serviceHoursMap, sumServiceQuote } from "../../../functions/quote-service-lines";
-import { assertCourtesyAllowed, assertDiscountAllowed, CourtesyAuthorizer } from "../proposal-quote-authorizer";
+import { assertCourtesyAllowed, assertDiscountAllowed, CourtesyAuthorizer, EDIT_PROPOSAL_DENIAL } from "../proposal-quote-authorizer";
 import { applyProposalDiscount, discountPercentValue, NO_DISCOUNT } from "../../../functions/proposal-discount";
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
+import { HttpForbiddenError } from "../../../errors/errors-type/http-forbidden-error";
 import { NO_QUOTE_MESSAGE } from "../quote-proposal/use-case-quote-proposal";
 class UpdateProposalPerPersonUseCase {
     constructor(
@@ -38,31 +40,49 @@ class UpdateProposalPerPersonUseCase {
         }
         //
 
-        const { date, endHour, startHour, totalAmountInput, serviceIds, serviceHours, serviceCourtesy, guestNumber, venueId, userId, eventCategory, discountPercent, ...fields } = param.data
+        const { date, startDay, endDay, endHour, startHour, totalAmountInput, serviceIds, serviceHours, serviceCourtesy, guestNumber, venueId, userId, eventCategory, discountPercent, ...fields } = param.data
         const rest = { ...fields, eventCategory: resolveEventCategory(param.data.type, eventCategory) }
+        const { startDate, endDate, nights } = resolveProposalPeriod({ date, startDay, endDay, startHour, endHour });
+        if (nights !== undefined) {
+            if (!this.courtesyAuthorizer) throw new HttpForbiddenError(EDIT_PROPOSAL_DENIAL.message);
+            await this.courtesyAuthorizer.assert(
+                authUserId ?? undefined, proposal.venueId, EDIT_PROPOSAL_DENIAL, ["EDIT_VENUE_PROPOSALS"],
+            );
+        }
 
         const courtesyByServiceId = serviceCourtesyMap(serviceCourtesy)
         await assertCourtesyAllowed(this.courtesyAuthorizer, authUserId, proposal.venueId, courtesyByServiceId)
         const percent = param.data.type === "BARTER" ? 0 : discountPercentValue(discountPercent)
         await assertDiscountAllowed(this.courtesyAuthorizer, authUserId, proposal.venueId, percent)
 
-        const venue = await this.venueRepository.getById({ venueId: param.data.venueId })
+        if (venueId !== proposal.venueId) {
+            throw new HttpForbiddenError("O orçamento pertence a outro espaço.");
+        }
+        const venue = await this.venueRepository.getById({ venueId: proposal.venueId })
 
         if (!venue) {
             throw new HttpResourceNotFoundError("Locacao")
         }
 
-        const quotedDates = transformDate({ date, endHour, startHour, divisor: "/" })
+        const savedAcrossDays = proposal.startDate && proposal.endDate &&
+            wallClockDateIsoFromDate(proposal.startDate) !== wallClockDateIsoFromDate(proposal.endDate);
+        if (nights === undefined && (
+            proposal.type === "OVERNIGHT" ||
+            (venue.hasOvernightStay && savedAcrossDays) ||
+            requiresExplicitProposalPeriod(proposal.startDate, proposal.endDate)
+        )) {
+            throw new HttpBadRequestError("Informe o check-in e o checkout para preservar o período do pernoite.");
+        }
         const quotedServices = await this.serviceRepository.listForQuote(param.data.venueId, serviceIds)
         const hoursByServiceId = serviceHoursMap(serviceHours)
-        assertChosenServiceHours(serviceIds, quotedServices, hoursByServiceId, calcEventDuration(quotedDates.startDate, quotedDates.endDate))
+        assertChosenServiceHours(serviceIds, quotedServices, hoursByServiceId, calcEventDuration(startDate, endDate))
         const serviceLines = quoteServiceLines({
             venueId: param.data.venueId,
             serviceIds,
             services: quotedServices,
             guestNumber: Number(guestNumber),
-            startDate: quotedDates.startDate,
-            endDate: quotedDates.endDate,
+            startDate,
+            endDate,
             hoursByServiceId,
             courtesyByServiceId,
         })
@@ -75,8 +95,6 @@ class UpdateProposalPerPersonUseCase {
         let updateProposalInDbParam: UpdateProposalInDbParam;
 
         if (param.data.type === "BARTER") {
-            const { endDate, startDate } = transformDate({ date: date, endHour: endHour, startHour: startHour, divisor: "/" })
-
             updateProposalInDbParam = {
                 data: {
                     ...rest,
@@ -134,19 +152,13 @@ class UpdateProposalPerPersonUseCase {
             return formatedResponse
         }
 
-        const hasCatalogPrice =
-            (venue.pricingModel === "PER_PERSON" && venue.pricePerPerson) ||
-            (venue.pricingModel === "PER_PERSON_HOUR" && venue.pricePerPersonHour);
+        const hasCatalogPrice = Boolean(catalogUnitPrice(venue)) && (
+            nights !== undefined || venue.pricingModel === "PER_PERSON" || venue.pricingModel === "PER_PERSON_HOUR"
+        );
 
         if (percent > 0 && !hasCatalogPrice) throw new HttpBadRequestError(NO_QUOTE_MESSAGE);
 
         if ((percent > 0 || Number(totalAmountInput) === proposal.totalAmount) && hasCatalogPrice) {
-
-            const { endDate, startDate } = transformDate({
-                date,
-                endHour,
-                startHour,
-            });
 
             const adjusted = await adjustVenueUnitPrice(venue, startDate, {
                 proposalRepository: this.proposalRepository,
@@ -158,6 +170,7 @@ class UpdateProposalPerPersonUseCase {
                 hasMonthlyRevenue: adjusted.hasMonthlyRevenue,
                 startDate,
                 endDate,
+                nights,
                 guestNumber: Number(guestNumber),
                 services: totalAmountService || 0,
             });
@@ -222,12 +235,15 @@ class UpdateProposalPerPersonUseCase {
 
         const {
             basePrice,
-            endDate,
             extraHourPrice,
             extraHoursQty,
-            startDate,
             totalAmount
-        } = calcCustomTotalAmount({
+        } = date === undefined ? {
+            basePrice: Number(totalAmountInput) - totalAmountService,
+            totalAmount: Number(totalAmountInput),
+            extraHoursQty: 0,
+            extraHourPrice: 0,
+        } : calcCustomTotalAmount({
             data: {
                 date,
                 endHour,

@@ -8,7 +8,7 @@ import {
     serviceHoursMap,
     sumServiceQuote,
 } from "../../../functions/quote-service-lines";
-import { transformDate } from "../../../functions/transform-date";
+import { resolveProposalPeriod } from "../../../functions/proposal-period";
 import { GoalRepositoryInterface } from "../../../repositories/interface/goal-repository-interface";
 import { ProposalRepositoryInterface } from "../../../repositories/interface/proposal-repository-interface";
 import { ServiceRepositoryInterface } from "../../../repositories/interface/service-repository-interface";
@@ -44,17 +44,15 @@ class QuoteProposalUseCase {
     ) { }
 
     async execute(params: QuoteProposalBody & { userId?: string }) {
-        const venue = await this.authorizer.assert(params.userId, params.venueId);
-
+        const { startDate, endDate, nights } = resolveProposalPeriod(params);
+        const venue = nights === undefined
+            ? await this.authorizer.assert(params.userId, params.venueId)
+            : await this.authorizer.assert(params.userId, params.venueId, undefined, [
+                "VIEW_VENUE_PROPOSALS", "EDIT_VENUE_INFO", "EDIT_VENUE_PROPOSALS",
+            ]);
         if (params.type === "BARTER") {
             return this.respond(BARTER_QUOTE);
         }
-
-        const { startDate, endDate } = transformDate({
-            date: params.date,
-            startHour: params.startHour,
-            endHour: params.endHour,
-        });
 
         const services = await this.serviceRepository.listForQuote(venue.id, params.serviceIds);
         const hoursByServiceId = serviceHoursMap(params.serviceHours);
@@ -70,7 +68,7 @@ class QuoteProposalUseCase {
             courtesyByServiceId: serviceCourtesyMap(params.serviceCourtesy),
         }));
 
-        if (venue.pricingModel !== "PER_PERSON" && venue.pricingModel !== "PER_PERSON_HOUR") {
+        if (nights === undefined && venue.pricingModel !== "PER_PERSON" && venue.pricingModel !== "PER_PERSON_HOUR") {
             throw new HttpBadRequestError(NO_QUOTE_MESSAGE);
         }
 
@@ -84,6 +82,7 @@ class QuoteProposalUseCase {
             hasMonthlyRevenue: adjusted.hasMonthlyRevenue,
             startDate,
             endDate,
+            nights,
             guestNumber: params.guestNumber,
             services: totalAmountService,
         });

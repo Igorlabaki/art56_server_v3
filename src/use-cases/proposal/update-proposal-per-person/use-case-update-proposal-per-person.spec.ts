@@ -4,11 +4,12 @@ import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-reque
 import { SERVICE_HOURS_MESSAGE, serviceHoursOverEventMessage } from "../../../functions/quote-service-lines";
 import { EVENT_CATEGORY_MESSAGE } from "../../../functions/event-category";
 import { UpdateProposalPerPersonUseCase } from "./use-case-update-proposal-per-person";
-import { UpdateProposalPerPersonRequestParams } from "../../../zod/proposal/update-proposal-per-person-params-schema";
+import { updateProposalPerPersonRequestParams, UpdateProposalPerPersonRequestParams } from "../../../zod/proposal/update-proposal-per-person-params-schema";
+import { quoteProposalBodySchema } from "../../../zod/proposal/quote-proposal-schema";
 import { HttpForbiddenError } from "../../../errors/errors-type/http-forbidden-error";
 import { courtesyAuthorizer, OWNER_ID, STRANGER_ID } from "../courtesy-authorizer.test-helper";
 import { DISCOUNT_DENIAL } from "../proposal-quote-authorizer";
-import { NO_QUOTE_MESSAGE } from "../quote-proposal/use-case-quote-proposal";
+import { NO_QUOTE_MESSAGE, QuoteProposalUseCase } from "../quote-proposal/use-case-quote-proposal";
 
 function fee(partial: Partial<SeasonalFee> & Pick<SeasonalFee, "type" | "fee">): SeasonalFee {
     return {
@@ -71,7 +72,7 @@ describe("UpdateProposalPerPersonUseCase", () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
-        proposalRepository.getById.mockResolvedValue({ id: "proposal-1", totalAmount: 1 });
+        proposalRepository.getById.mockResolvedValue({ id: "proposal-1", venueId: "venue-1", totalAmount: 1 });
         proposalRepository.monthlyRevenueAnalysis.mockResolvedValue(null);
         serviceRepository.listForQuote.mockResolvedValue([]);
     });
@@ -82,6 +83,96 @@ describe("UpdateProposalPerPersonUseCase", () => {
             data: { ...baseData, ...data },
         });
     }
+
+    describe("edição por intervalo", () => {
+        const stayVenue = {
+            id: "venue-1", pricingModel: "PER_DAY", hasOvernightStay: true, pricePerDay: 500,
+        };
+        const stay = {
+            date: undefined, startDay: "2026-01-15", endDay: "2026-01-17",
+            startHour: "14:30", endHour: "11:15",
+        };
+        const authorizer = {
+            assert: vi.fn(async (userId?: string) => {
+                if (userId !== OWNER_ID) throw new HttpForbiddenError("Acesso negado.");
+                return stayVenue as never;
+            }),
+        };
+        const updateStay = new UpdateProposalPerPersonUseCase(
+            { getById: vi.fn() } as never,
+            venueRepository as never,
+            serviceRepository as never,
+            { create: vi.fn() } as never,
+            proposalRepository as never,
+            goalRepository as never,
+            authorizer,
+        );
+        const quoteStay = new QuoteProposalUseCase(
+            authorizer, serviceRepository as never, proposalRepository, goalRepository,
+        );
+
+        function save(data: Partial<UpdateProposalPerPersonRequestParams["data"]> = {}, userId = OWNER_ID) {
+            return updateStay.execute(updateProposalPerPersonRequestParams.parse({
+                proposalId: "proposal-1",
+                data: { ...baseData, ...stay, totalAmountInput: "1000", ...data },
+            }), userId);
+        }
+
+        beforeEach(() => {
+            venueRepository.getById.mockResolvedValue(stayVenue);
+            proposalRepository.getById.mockResolvedValue({
+                id: "proposal-1", venueId: "venue-1", totalAmount: 1000,
+                startDate: new Date("2026-01-15T14:30:00Z"), endDate: new Date("2026-01-17T11:15:00Z"),
+            });
+        });
+
+        it("preserva duas noites ao editar só a descrição e cota o novo checkout antes de salvar", async () => {
+            await save({ description: "Descrição revisada" });
+            expect(proposalRepository.update.mock.calls[0][0].data).toMatchObject({
+                description: "Descrição revisada",
+                startDate: new Date("2026-01-15T14:30:00Z"), endDate: new Date("2026-01-17T11:15:00Z"),
+                basePrice: 1000, totalAmount: 1000,
+            });
+
+            const newCheckout = { endDay: "2026-01-18" };
+            const preview = await quoteStay.execute({
+                ...quoteProposalBodySchema.parse({
+                    ...stay, ...newCheckout, venueId: "venue-1", guestNumber: 10, type: "EVENT",
+                }),
+                userId: OWNER_ID,
+            });
+            await save(newCheckout);
+            expect(preview.data.totalAmount).toBe(1500);
+            expect(proposalRepository.update.mock.calls[1][0].data).toMatchObject({
+                endDate: new Date("2026-01-18T11:15:00Z"),
+                totalAmount: preview.data.totalAmount,
+            });
+        });
+
+        it("preserva o preço manual e aplica desconto sobre a diária calculada", async () => {
+            await save({ type: "OVERNIGHT", totalAmountInput: "870" });
+            expect(proposalRepository.update.mock.calls[0][0].data).toMatchObject({
+                type: "OVERNIGHT", totalAmount: 870, extraHoursQty: 0,
+            });
+            await save({ discountPercent: 10 });
+            expect(proposalRepository.update.mock.calls[1][0].data).toMatchObject({
+                discountPercent: 10, totalAmount: 900,
+            });
+        });
+
+        it("recusa intervalos inválidos, redução pelo contrato antigo e acesso a outro espaço", async () => {
+            await expect(save({ endDay: "2026-01-15" })).rejects.toBeInstanceOf(HttpBadRequestError);
+            await expect(save({ endDay: "2026-02-30" })).rejects.toBeInstanceOf(HttpBadRequestError);
+            await expect(save({ endDay: undefined })).rejects.toBeInstanceOf(HttpBadRequestError);
+            await expect(save({ date: "2026-01-15" })).rejects.toBeInstanceOf(HttpBadRequestError);
+            await expect(save({ date: "2026-01-15", startDay: undefined, endDay: undefined }))
+                .rejects.toBeInstanceOf(HttpBadRequestError);
+            await expect(save({ venueId: "outro-espaço" })).rejects.toBeInstanceOf(HttpForbiddenError);
+            await expect(save({}, STRANGER_ID)).rejects.toBeInstanceOf(HttpForbiddenError);
+            expect(proposalRepository.update).not.toHaveBeenCalled();
+            expect(proposalRepository.updateServices).not.toHaveBeenCalled();
+        });
+    });
 
     it("evento sem categoria nao grava", async () => {
         await expect(run({ eventCategory: undefined })).rejects.toThrow(EVENT_CATEGORY_MESSAGE);
@@ -189,7 +280,7 @@ describe("UpdateProposalPerPersonUseCase", () => {
     });
 
     it("grava o total digitado sem aplicar percentual por cima", async () => {
-        proposalRepository.getById.mockResolvedValue({ id: "proposal-1", totalAmount: 1100 });
+        proposalRepository.getById.mockResolvedValue({ id: "proposal-1", venueId: "venue-1", totalAmount: 1100 });
         venueRepository.getById.mockResolvedValue({
             id: "venue-1",
             pricingModel: "PER_PERSON",

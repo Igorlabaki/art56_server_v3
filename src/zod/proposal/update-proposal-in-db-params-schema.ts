@@ -34,7 +34,7 @@ export const updateProposalInDbParam = z.object({
             courtesyQuantity: z.number().optional(),
             amount: z.number(),
         })).optional(),
-        type: z.enum(["PRODUCTION", "BARTER", "OTHER", "EVENT"]).optional(),
+        type: z.enum(["PRODUCTION", "BARTER", "OTHER", "EVENT", "OVERNIGHT"]).optional(),
         eventCategory: z.enum(EVENT_CATEGORIES).nullable().optional(),
         trafficSource: z.enum(["AIRBNB", "GOOGLE", "INSTAGRAM", "TIKTOK", "OTHER", "FRIEND", "FACEBOOK"]).optional(),
     })

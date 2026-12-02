@@ -117,6 +117,7 @@ export function calcProposalAmounts(input: {
     endDate: Date;
     guestNumber: number;
     services: number;
+    nights?: number;
 }): ProposalAmounts | null {
     const { venue, unitPrice, guestNumber, startDate, services } = input;
     const duration = calcEventDuration(input.startDate, input.endDate);
@@ -142,7 +143,7 @@ export function calcProposalAmounts(input: {
 
     if (venue.pricingModel === "PER_DAY" && venue.pricePerDay) {
         return applyMinimum({
-            basePrice: unitPrice,
+            basePrice: unitPrice * (input.nights ?? 1),
             extraHoursQty: 0,
             extraHourPrice: 0,
             services,
@@ -153,7 +154,7 @@ export function calcProposalAmounts(input: {
 
     if (venue.pricingModel === "PER_PERSON_DAY" && venue.pricePerPersonDay) {
         return applyMinimum({
-            basePrice: unitPrice * guestNumber,
+            basePrice: unitPrice * guestNumber * (input.nights ?? 1),
             extraHoursQty: 0,
             extraHourPrice: 0,
             services,

@@ -6,7 +6,9 @@ const hourOfDay = z.string().regex(/^\d{2}:\d{2}$/);
 
 export const quoteProposalBodySchema = z.object({
     venueId: z.string().min(1),
-    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    startDay: z.string().optional(),
+    endDay: z.string().optional(),
     startHour: hourOfDay,
     endHour: hourOfDay,
     guestNumber: z.number().int().min(1),
