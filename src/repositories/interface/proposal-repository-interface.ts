@@ -84,6 +84,7 @@ export interface ListProposalDbQuery {
   whatsapp?: string;
   approved?: boolean;
   minAmount?: number;
+  maxAmount?: number;
   range?: { gte: Date; lt: Date };
   createdAt?: ProposalCreationWindow;
   sortBy: "startDate" | "totalAmount" | "status" | "createdAt";

@@ -25,6 +25,10 @@ export const listProposalRequestQuerySchema = z.object({
         blankToUndefined,
         z.coerce.number().finite().nonnegative().optional(),
     ),
+    maxAmount: z.preprocess(
+        blankToUndefined,
+        z.coerce.number().finite().nonnegative().optional(),
+    ),
     createdWithinDays: z.preprocess(
         blankToUndefined,
         z.enum(["7", "15", "30", "60"]).optional(),

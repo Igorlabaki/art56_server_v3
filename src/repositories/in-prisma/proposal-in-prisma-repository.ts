@@ -553,7 +553,12 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
         OR: whatsappTerms(query.whatsapp).map((term) => ({ whatsapp: { contains: term } })),
       }),
       ...(query.approved !== undefined && { approved: query.approved }),
-      ...(query.minAmount !== undefined && { totalAmount: { gte: query.minAmount } }),
+      ...((query.minAmount !== undefined || query.maxAmount !== undefined) && {
+        totalAmount: {
+          ...(query.minAmount !== undefined && { gte: query.minAmount }),
+          ...(query.maxAmount !== undefined && { lte: query.maxAmount }),
+        },
+      }),
       ...(query.range && {
         startDate: { gte: query.range.gte, lt: query.range.lt },
       }),
@@ -608,6 +613,9 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
     }
     if (query.minAmount !== undefined) {
       filters.push(Prisma.sql`totalAmount >= ${query.minAmount}`);
+    }
+    if (query.maxAmount !== undefined) {
+      filters.push(Prisma.sql`totalAmount <= ${query.maxAmount}`);
     }
     if (query.completeClientName) {
       filters.push(Prisma.sql`completeClientName LIKE ${containsLike(query.completeClientName)}`);

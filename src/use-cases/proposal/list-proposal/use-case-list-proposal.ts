@@ -152,6 +152,14 @@ class ListProposalUseCase {
       return emptyList(params.page, params.summary, null);
     }
 
+    if (
+      params.minAmount !== undefined
+      && params.maxAmount !== undefined
+      && params.minAmount > params.maxAmount
+    ) {
+      return emptyList(params.page, params.summary, range);
+    }
+
     const now = new Date();
     const createdAt = params.createdWithinDays
       ? creationWindow(params.createdWithinDays, now, false)
@@ -163,6 +171,7 @@ class ListProposalUseCase {
       whatsapp: params.whatsapp,
       approved: params.approved,
       minAmount: params.minAmount,
+      maxAmount: params.maxAmount,
       range: range ?? undefined,
       createdAt,
       sortBy: params.sortBy,
@@ -180,6 +189,7 @@ class ListProposalUseCase {
       whatsapp: query.whatsapp,
       approved: query.approved,
       minAmount: query.minAmount,
+      maxAmount: query.maxAmount,
       range: query.range,
       createdAt: query.createdAt,
       sortBy: query.sortBy,
