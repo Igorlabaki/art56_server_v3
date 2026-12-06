@@ -31,7 +31,9 @@ function harness(options?: { venue?: boolean; total?: number }) {
       calls.push(query);
       const all = Array.from({ length: total }, (_, index) => row(index + 1, index % 2 === 0))
         .filter((item) => query.approved === undefined || item.approved === query.approved)
-        .filter((item) => query.minAmount === undefined || item.totalAmount >= query.minAmount);
+        .filter((item) => query.minAmount === undefined || item.totalAmount >= query.minAmount)
+        .filter((item) => query.maxAmount === undefined || item.totalAmount <= query.maxAmount)
+        .filter((item) => query.createdAt === undefined || item.createdAt >= query.createdAt.gte);
       const page = query.take === undefined ? all : all.slice(query.skip ?? 0, (query.skip ?? 0) + query.take);
       return { items: page, total: all.length };
     }),
@@ -122,6 +124,14 @@ describe("listar orcamentos", () => {
     expect(response.data.proposalList.every((item) => item.totalAmount >= 1020)).toBe(true);
   });
 
+  it("a linha traz createdAt e a idade ausente nao corta", async () => {
+    const { useCase, calls } = harness({ total: 1 });
+    const response = await useCase.execute({ ...base, page: 1 });
+    expect(response.data.proposalList[0].createdAt).toEqual(new Date("2026-11-01T12:00:00.000Z"));
+    expect(calls[0].createdAt).toBeUndefined();
+    expect(calls[0].maxAmount).toBeUndefined();
+  });
+
   it("ordena por valor e desempata por id", async () => {
     const { useCase, calls } = harness();
     await useCase.execute({ ...base, page: 1, sortBy: "totalAmount", sortDir: "desc" });
@@ -174,8 +184,16 @@ describe("listar orcamentos", () => {
     expect(parsed).not.toHaveProperty("pageSize");
     expect(parsed.approved).toBeUndefined();
     expect(parsed.minAmount).toBeUndefined();
+    expect(parsed.maxAmount).toBeUndefined();
+    expect(parsed.createdWithinDays).toBeUndefined();
     expect(listProposalRequestQuerySchema.parse({ venueId: "venue-1", minAmount: "" }).minAmount).toBeUndefined();
     expect(listProposalRequestQuerySchema.parse({ venueId: "venue-1", minAmount: "10.5" }).minAmount).toBe(10.5);
+    expect(listProposalRequestQuerySchema.parse({ venueId: "venue-1", maxAmount: "" }).maxAmount).toBeUndefined();
+    expect(listProposalRequestQuerySchema.parse({ venueId: "venue-1", maxAmount: "0" }).maxAmount).toBe(0);
+    expect(listProposalRequestQuerySchema.parse({ venueId: "venue-1", maxAmount: "10.5" }).maxAmount).toBe(10.5);
+    expect(listProposalRequestQuerySchema.parse({ venueId: "venue-1", createdWithinDays: "" }).createdWithinDays).toBeUndefined();
+    expect(listProposalRequestQuerySchema.parse({ venueId: "venue-1", createdWithinDays: "7" }).createdWithinDays).toBe(7);
+    expect(listProposalRequestQuerySchema.parse({ venueId: "venue-1", sortBy: "createdAt" }).sortBy).toBe("createdAt");
     expect(() => listProposalRequestQuerySchema.parse({ venueId: "venue-1", day: "6" })).toThrow();
     expect(() => listProposalRequestQuerySchema.parse({ venueId: "venue-1", minAmount: "-1" })).toThrow();
     expect(() => listProposalRequestQuerySchema.parse({ venueId: "venue-1", minAmount: "abc" })).toThrow();
@@ -434,6 +452,104 @@ describe("resumo da listagem", () => {
     expect(response.data.summary?.change).toEqual({ total: 0, monthAmount: 0, conversionRate: 0 });
   });
 
+  it("idade corta lista, total e valor do mes; o teto fica fora da janela", async () => {
+    const events = [
+      { day: "2026-11-01", amount: 800, maxAmount: 9000 },
+      { day: "2026-11-15", amount: 200, maxAmount: 4000 },
+    ];
+    const before = Date.now();
+    const { useCase, listed, summarized, windowCalls } = summaryHarness(november, events);
+    await useCase.execute({ ...base, page: 1, summary: true, createdWithinDays: 7, maxAmount: 2500 });
+    const after = Date.now();
+    const dayMs = 86_400_000;
+
+    expect(listed[0].take).toBe(10);
+    expect(listed[0].maxAmount).toBe(2500);
+    expect(listed[0].createdAt?.lt).toBeUndefined();
+    expect(listed[0].createdAt!.gte.getTime()).toBeGreaterThanOrEqual(before - 7 * dayMs);
+    expect(listed[0].createdAt!.gte.getTime()).toBeLessThanOrEqual(after - 7 * dayMs);
+    expect(summarized[0].maxAmount).toBe(2500);
+    expect(summarized[0].createdAt).toEqual(listed[0].createdAt);
+    expect(windowCalls[0].createdAt).toEqual(listed[0].createdAt);
+    expect(windowCalls[0]).not.toHaveProperty("maxAmount");
+    expect(windowCalls[0]).not.toHaveProperty("minAmount");
+
+    const shift = (ms: number) => {
+      const date = new Date(ms);
+      date.setUTCFullYear(date.getUTCFullYear() - 1);
+      return date.getTime();
+    };
+    const earlier = summarized[1].createdAt!;
+    expect(summarized[1].maxAmount).toBe(2500);
+    expect(earlier.lt!.getTime()).toBeGreaterThanOrEqual(shift(before));
+    expect(earlier.lt!.getTime()).toBeLessThanOrEqual(shift(after));
+    expect(earlier.gte.getTime()).toBeGreaterThanOrEqual(shift(before) - 7 * dayMs);
+    expect(earlier.gte.getTime()).toBeLessThanOrEqual(shift(after) - 7 * dayMs);
+    expect(windowCalls[1].createdAt).toEqual(earlier);
+    expect(windowCalls[1]).not.toHaveProperty("maxAmount");
+  });
+
+  it("minimo maior que maximo devolve pagina vazia e nao consulta", async () => {
+    const { useCase, listed, summarized, windowCalls } = summaryHarness(november);
+    const response = await useCase.execute({ ...base, page: 1, summary: true, minAmount: 5000, maxAmount: 100 });
+    expect(listed).toEqual([]);
+    expect(summarized).toEqual([]);
+    expect(windowCalls).toEqual([]);
+    expect(response.data.proposalList).toEqual([]);
+    expect(response.pagination).toEqual({ page: 1, pageSize: 10, total: 0, totalPages: 0 });
+    expect(response.data.summary).toMatchObject({ total: 0, monthAmount: 0, amountMax: 0 });
+  });
+
+  it("repositorio aplica teto e idade na lista e no resumo, e so a idade na janela", async () => {
+    const findManyArgs: Array<{ where: Record<string, unknown>; select: Record<string, boolean>; orderBy: unknown }> = [];
+    const rawQueries: Prisma.Sql[] = [];
+    const prisma = {
+      proposal: {
+        count: vi.fn(async () => 0),
+        findMany: vi.fn(async (args: { where: Record<string, unknown>; select: Record<string, boolean>; orderBy: unknown }) => {
+          findManyArgs.push(args);
+          return [];
+        }),
+      },
+      $queryRaw: vi.fn(async (sql: Prisma.Sql) => {
+        rawQueries.push(sql);
+        return [];
+      }),
+    };
+    const repository = new PrismaProposalRepository(prisma as never);
+    const createdAt = { gte: new Date("2026-11-20T00:00:00.000Z"), lt: new Date("2026-11-27T00:00:00.000Z") };
+    const query: ListProposalDbQuery = {
+      venueId: "venue-1",
+      minAmount: 100,
+      maxAmount: 5000,
+      createdAt,
+      sortBy: "createdAt",
+      sortDir: "desc",
+    };
+
+    await repository.list({ ...query, skip: 0, take: 10 });
+    await repository.summarize(query);
+    await repository.summarizeWindow({ venueId: "venue-1", createdAt: { gte: createdAt.gte } });
+
+    expect(findManyArgs[0].where).toMatchObject({
+      AND: [{
+        OR: [
+          { optionSet: { is: { maxAmount: { gte: 100 }, minAmount: { lte: 5000 } } } },
+          { totalAmount: { gte: 100, lte: 5000 } },
+        ],
+      }],
+      createdAt: { gte: createdAt.gte, lt: createdAt.lt },
+    });
+    expect(findManyArgs[0].select.createdAt).toBe(true);
+    expect(findManyArgs[0].orderBy).toEqual([{ createdAt: "desc" }, { id: "asc" }]);
+    expect(rawQueries[0].sql).toContain("totalAmount <= ?");
+    expect(rawQueries[0].sql).toContain("createdAt >= ?");
+    expect(rawQueries[0].sql).toContain("createdAt < ?");
+    expect(rawQueries[1].sql).toContain("createdAt >= ?");
+    expect(rawQueries[1].sql).not.toContain("totalAmount <=");
+    expect(rawQueries[1].sql).not.toContain("createdAt < ?");
+  });
+
   it("filtro vazio devolve conversao 0 e dia unico reduz a janela", async () => {
     const empty = await summaryHarness([]).useCase.execute({ ...base, page: 1, summary: true });
     expect(empty.data.summary).toEqual({
@@ -511,6 +627,22 @@ describe("resumo da listagem", () => {
     statusCode = 0;
     try {
       listProposalRequestQuerySchema.parse({ venueId: "venue-1", minAmount: "-1" });
+    } catch (error) {
+      statusCode = handleErrors(error).statusCode;
+    }
+    expect(statusCode).toBe(400);
+
+    statusCode = 0;
+    try {
+      listProposalRequestQuerySchema.parse({ venueId: "venue-1", createdWithinDays: "14" });
+    } catch (error) {
+      statusCode = handleErrors(error).statusCode;
+    }
+    expect(statusCode).toBe(400);
+
+    statusCode = 0;
+    try {
+      listProposalRequestQuerySchema.parse({ venueId: "venue-1", maxAmount: "-1" });
     } catch (error) {
       statusCode = handleErrors(error).statusCode;
     }
