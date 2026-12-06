@@ -51,6 +51,27 @@ describe("QuoteProposalUseCase", () => {
         expect(authorizer.assert).toHaveBeenCalledWith("user-1", "venue-1");
     });
 
+    it("meia cobra metade na locação e o serviço por pessoa segue no total", async () => {
+        serviceRepository.listForQuote.mockResolvedValue([
+            { id: "pessoa", venueId: "venue-1", price: 10, pricingType: "PER_PERSON" },
+        ]);
+
+        const response = await run({
+            guestNumber: 80,
+            exemptGuestCount: 70,
+            halfGuestCount: 4,
+            serviceIds: ["pessoa"],
+        });
+
+        expect(response.data).toMatchObject({
+            basePrice: 800,
+            totalAmountService: 800,
+            guestNumber: 80,
+            payingGuestCount: 10,
+            halfGuestCount: 4,
+        });
+    });
+
     it("soma servicos fixo, por pessoa e por hora no total", async () => {
         serviceRepository.listForQuote.mockResolvedValue([
             { id: "fixo", venueId: "venue-1", price: 300, pricingType: "FIXED" },
@@ -101,6 +122,23 @@ describe("QuoteProposalUseCase", () => {
         }
     });
 
+    it("preserva o subtotal negociado por diária e desconta os serviços da locação", async () => {
+        authorizer.assert.mockResolvedValue({ ...venue, pricingModel: "PER_DAY", pricePerDay: 1500 });
+        serviceRepository.listForQuote.mockResolvedValue([
+            { id: "fixo", venueId: "venue-1", price: 800, pricingType: "FIXED" },
+        ]);
+        const input = {
+            date: undefined,
+            startDay: "2026-11-20",
+            endDay: "2026-11-22",
+            serviceIds: ["fixo"],
+        };
+        const automatic = await run(input);
+        expect(automatic.data.totalAmount).toBe(3800);
+        const negotiated = await run({ ...input, manualSubtotalCents: 580000 });
+        expect(negotiated.data).toMatchObject({ totalAmount: 5800, totalAmountService: 800, basePrice: 5000 });
+    });
+
     it("recusa servico por hora sem horas e servico de outro espaco", async () => {
         serviceRepository.listForQuote.mockResolvedValue([
             { id: "hora", venueId: "venue-1", price: 50, pricingType: "PER_HOUR" },
@@ -111,6 +149,32 @@ describe("QuoteProposalUseCase", () => {
             { id: "alheio", venueId: "venue-2", price: 50, pricingType: "FIXED" },
         ]);
         await expect(run({ serviceIds: ["alheio"] })).rejects.toBeInstanceOf(HttpBadRequestError);
+    });
+
+    it("lista cada servico com nome e valor liquido", async () => {
+        serviceRepository.listForQuote.mockResolvedValue([
+            { id: "hora", venueId: "venue-1", price: 50, pricingType: "PER_HOUR", name: "  Som  " },
+            { id: "fixo", venueId: "venue-1", price: 300, pricingType: "FIXED", name: "   " },
+        ]);
+
+        const response = await useCase.execute({
+            userId: "user-1",
+            venueId: "venue-1",
+            date: "2026-11-20",
+            startHour: "18:00",
+            endHour: "22:00",
+            guestNumber: 10,
+            serviceIds: ["hora", "fixo"],
+            serviceHours: [{ serviceId: "hora", hours: 4 }],
+            serviceCourtesy: [{ serviceId: "hora", quantity: 2 }],
+            type: "EVENT",
+        } as never, true);
+
+        expect(response.data.serviceLines).toEqual([
+            expect.objectContaining({ serviceId: "hora", name: "Som", amount: 100 }),
+            expect.objectContaining({ serviceId: "fixo", name: "Serviço", amount: 300 }),
+        ]);
+        expect(response.data.totalAmountService).toBe(400);
     });
 
     it("cortesia de 2h reduz totalAmountService e totalAmount", async () => {

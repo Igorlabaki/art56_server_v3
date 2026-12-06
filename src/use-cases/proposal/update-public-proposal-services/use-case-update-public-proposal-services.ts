@@ -12,6 +12,7 @@ const FOREIGN_SERVICE_MESSAGE = "Um dos serviços não pertence a este espaço."
 const HISTORY_ACTION = "Cliente atualizou os serviços pelo link";
 
 type StoredLine = {
+    negotiatedPrice?: boolean;
     id: string;
     serviceId: string;
     amount?: number | null;
@@ -27,6 +28,7 @@ type StoredLine = {
 };
 
 type ProposalForServices = {
+    optionSet?: { publishedRevision: number; selectedOptionId: string | null } | null;
     id: string;
     venueId: string;
     approved?: boolean | null;
@@ -107,6 +109,10 @@ class UpdatePublicProposalServicesUseCase {
     async execute(params: UpdatePublicProposalServicesParams) {
         const proposal = await this.loadProposal(params.proposalId);
 
+        if (proposal.optionSet?.publishedRevision) {
+            throw new HttpBadRequestError("Peça ao espaço um ajuste nas opções publicadas.");
+        }
+
         if (proposal.approved || proposal.paid) {
             throw new HttpBadRequestError(CONFIRMED_MESSAGE);
         }
@@ -150,6 +156,7 @@ class UpdatePublicProposalServicesUseCase {
                 return {
                     serviceId,
                     pricingType: existing?.pricingType ?? quoted.pricingType,
+                    ...(existing?.negotiatedPrice ? { negotiatedPrice: true } : {}),
                     unitPrice,
                     quantity,
                     courtesyQuantity,
@@ -160,6 +167,7 @@ class UpdatePublicProposalServicesUseCase {
                 return {
                     serviceId,
                     pricingType: existing.pricingType ?? quoted.pricingType,
+                    ...(existing.negotiatedPrice ? { negotiatedPrice: true } : {}),
                     unitPrice: typeof existing.unitPrice === "number" ? existing.unitPrice : quoted.unitPrice,
                     quantity: typeof existing.quantity === "number" ? existing.quantity : quoted.quantity,
                     courtesyQuantity: storedCourtesy(existing),

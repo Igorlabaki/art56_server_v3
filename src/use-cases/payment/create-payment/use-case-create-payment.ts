@@ -1,6 +1,7 @@
 import { parseDateOnlyWallClock } from "../../../functions/wall-clock-datetime";
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
 import { HttConfigurationError } from "../../../errors/errors-type/http-configuration-error";
+import { assertProposalOptionClosure } from "../../../functions/assert-proposal-option-closure";
 import { CreatePaymentRequestParams } from "../../../zod/payment/create-payment-params-schema";
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error";
 import { PaymentRepositoryInterface } from "../../../repositories/interface/payment-repository-interface";
@@ -23,6 +24,7 @@ class CreatePaymentUseCase {
     if (!proposalById) {
       throw new HttpResourceNotFoundError("Orcamento")
     }
+    assertProposalOptionClosure(proposalById);
 
     if (proposalById.totalAmount - (proposalById.amountPaid || 0) < params.amount) {
       throw new HttpBadRequestError("Valor pago maior do que o montante devedor.")

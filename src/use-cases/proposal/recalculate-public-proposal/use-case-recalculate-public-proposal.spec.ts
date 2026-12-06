@@ -65,6 +65,21 @@ describe("RecalculatePublicProposalUseCase", () => {
         });
     }
 
+    it("usa a meia gravada e reduz a meia antes dos isentos", async () => {
+        proposalRepository.getById.mockResolvedValue({ ...sameDay, exemptGuestCount: 70, halfGuestCount: 4 });
+        const kept = await run({ guestNumber: 80, hours: 6 });
+        expect(kept.data.basePrice).toBe(1440);
+        expect(proposalRepository.update).toHaveBeenLastCalledWith(expect.objectContaining({
+            data: expect.objectContaining({ guestNumber: 80, exemptGuestCount: 70, halfGuestCount: 4 }),
+        }));
+
+        proposalRepository.getById.mockResolvedValue({ ...sameDay, exemptGuestCount: 70, halfGuestCount: 20 });
+        await run({ guestNumber: 60, hours: 6 });
+        expect(proposalRepository.update).toHaveBeenLastCalledWith(expect.objectContaining({
+            data: expect.objectContaining({ guestNumber: 60, exemptGuestCount: 40, halfGuestCount: 20, basePrice: 1800 }),
+        }));
+    });
+
     it("recalcula por pessoa, lanca hora extra so acima da duracao padrao e soma o servico", async () => {
         const withinStandard = await run({ hours: 6 });
         expect(withinStandard.data).toMatchObject({

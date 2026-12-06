@@ -13,12 +13,13 @@ import { CreateProposalInDbParams, ProposalRepositoryInterface } from "../../../
 import { calcEventDuration } from "../../../functions/calc-event-duration";
 import { resolveEventCategory } from "../../../functions/event-category";
 import { calcBasePrice } from "../../../functions/calc-base-price";
-import { adjustVenueUnitPrice, calcProposalAmounts } from "../../../functions/proposal-amounts";
+import { adjustVenueUnitPrice, calcProposalAmounts, validateGuestSplit } from "../../../functions/proposal-amounts";
 import { assertChosenServiceHours, quoteServiceLines, serviceCourtesyMap, serviceHoursMap, sumServiceQuote } from "../../../functions/quote-service-lines";
 import { Payment, SeasonalFee, Venue } from "@prisma/client";
 import { GoalRepositoryInterface } from "../../../repositories/interface/goal-repository-interface";
-import { assertCourtesyAllowed, assertDiscountAllowed, CourtesyAuthorizer } from "../proposal-quote-authorizer";
+import { assertCourtesyAllowed, assertDiscountAllowed, CourtesyAuthorizer, COURTESY_DENIAL } from "../proposal-quote-authorizer";
 import { applyProposalDiscount, discountPercentValue, NO_DISCOUNT } from "../../../functions/proposal-discount";
+import { HttpForbiddenError } from "../../../errors/errors-type/http-forbidden-error";
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
 import { NO_QUOTE_MESSAGE } from "../quote-proposal/use-case-quote-proposal";
 
@@ -37,8 +38,8 @@ class CreateProposalPerPersonUseCase {
     async execute(params: CreateProposalPerPersonRequestParamsSchema, authUserId: string | null = null) {
         let createProposalPerPersonInDb: CreateProposalInDbParams;
         console.log("cheguei no usecase")
-        const { date, endHour, startHour, totalAmountInput, serviceIds, serviceHours, serviceCourtesy, guestNumber, userId, eventCategory, discountPercent, ...fields } = params
-        const rest = { ...fields, eventCategory: resolveEventCategory(params.type, eventCategory) }
+        const { date, endHour, startHour, totalAmountInput, serviceIds, serviceHours, serviceCourtesy, guestNumber, userId, eventCategory, discountPercent, exemptGuestCount, halfGuestCount, extraHourCourtesyQuantity, extraHourPriceCents, negotiatedServicePrices, ...fields } = params
+        const rest = { ...fields, eventCategory: resolveEventCategory(params.type, eventCategory), exemptGuestCount: exemptGuestCount || undefined, halfGuestCount: halfGuestCount || undefined, extraHourCourtesyQuantity: extraHourCourtesyQuantity || undefined, extraHourPriceCents }
 
         const courtesyByServiceId = serviceCourtesyMap(serviceCourtesy)
         await assertCourtesyAllowed(this.courtesyAuthorizer, authUserId, params.venueId, courtesyByServiceId)
@@ -58,6 +59,7 @@ class CreateProposalPerPersonUseCase {
             endDate: quotedDates.endDate,
             hoursByServiceId,
             courtesyByServiceId,
+            negotiatedPrices: negotiatedServicePrices,
         })
         const totalAmountService = sumServiceQuote(serviceLines)
         const totalAmountInputFormated = totalAmountInput ? Number(totalAmountInput) : 0
@@ -65,6 +67,13 @@ class CreateProposalPerPersonUseCase {
         console.log("venue", venue)
         if (!venue) {
             throw new HttpResourceNotFoundError("Locacao")
+        }
+
+        if (exemptGuestCount || halfGuestCount || extraHourCourtesyQuantity || extraHourPriceCents || negotiatedServicePrices?.length) {
+            if (!this.courtesyAuthorizer) throw new HttpForbiddenError(COURTESY_DENIAL.message);
+            await this.courtesyAuthorizer.assert(authUserId ?? undefined, venue.id, COURTESY_DENIAL);
+            validateGuestSplit(exemptGuestCount ?? 0, halfGuestCount ?? 0, Number(guestNumber), venue.pricingModel);
+            if (params.type === "BARTER") throw new HttpBadRequestError("Permutas não têm convidados pagantes.");
         }
 
         if (params.type === "BARTER") {
@@ -134,9 +143,9 @@ class CreateProposalPerPersonUseCase {
             (venue.pricingModel === "PER_PERSON" && venue.pricePerPerson) ||
             (venue.pricingModel === "PER_PERSON_HOUR" && venue.pricePerPersonHour);
 
-        if (percent > 0 && !hasCatalogPrice) throw new HttpBadRequestError(NO_QUOTE_MESSAGE);
+        if ((percent > 0 || exemptGuestCount || halfGuestCount || extraHourCourtesyQuantity || extraHourPriceCents) && !hasCatalogPrice) throw new HttpBadRequestError(NO_QUOTE_MESSAGE);
 
-        if ((percent > 0 || Number(totalAmountInputFormated) === 0) && hasCatalogPrice) {
+        if ((percent > 0 || Number(totalAmountInputFormated) === 0 || Boolean(extraHourCourtesyQuantity || extraHourPriceCents)) && hasCatalogPrice) {
             const { endDate, startDate } = transformDate({ date, endHour, startHour });
             const adjusted = await adjustVenueUnitPrice(venue, startDate, {
                 proposalRepository: this.proposalRepository,
@@ -150,6 +159,10 @@ class CreateProposalPerPersonUseCase {
                 endDate,
                 guestNumber: Number(guestNumber),
                 services: totalAmountService || 0,
+                exemptGuestCount,
+                halfGuestCount,
+                extraHourCourtesyQuantity,
+                extraHourPriceCents,
             });
             if (!amounts) throw Error("Erro ao calcular o orcamento");
 
@@ -160,7 +173,7 @@ class CreateProposalPerPersonUseCase {
                 basePrice: amounts.basePrice,
                 serviceIds,
                 serviceLines,
-                ...applyProposalDiscount(amounts.totalAmount, percent),
+                ...applyProposalDiscount(percent || !totalAmountInputFormated ? amounts.totalAmount : totalAmountInputFormated, percent),
                 extraHoursQty: amounts.extraHoursQty,
                 extraHourPrice: amounts.extraHourPrice,
                 guestNumber: Number(guestNumber),

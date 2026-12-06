@@ -64,6 +64,7 @@ export class PrismaServiceRepository implements ServiceRepositoryInterface {
         select: {
           id: true,
           venueId: true,
+          name: true,
           price: true,
           pricingType: true,
         },
@@ -71,6 +72,7 @@ export class PrismaServiceRepository implements ServiceRepositoryInterface {
       return rows.map((row) => ({
         id: row.id,
         venueId: row.venueId,
+        name: row.name,
         price: row.price,
         pricingType: row.pricingType,
       }))

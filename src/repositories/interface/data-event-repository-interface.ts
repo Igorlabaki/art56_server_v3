@@ -28,6 +28,16 @@ export interface OccupancyReportRow {
   endDate: Date;
 }
 
+export interface VisitStudyVisitsQuery {
+  venueId: string;
+  range: { gte: Date; lt: Date };
+}
+
+export interface VisitStudyVisitRow {
+  proposalId: string | null;
+  startDate: Date;
+}
+
 export interface DateEventRepositoryInterface {
   delete: (params: string) => Promise<DateEvent | null>
   getById: (params: string) => Promise<DateEvent | null>
@@ -36,4 +46,5 @@ export interface DateEventRepositoryInterface {
   checkAvailability: (reference: ValidateDateParam) => Promise<DateEvent | null>;
   list: (query: ListDateEventRequestQuerySchema) => Promise<DateEvent[]  | null>
   occupancyRows: (query: OccupancyRowsQuery) => Promise<OccupancyReportRow[]>
+  visitStudyVisits: (query: VisitStudyVisitsQuery) => Promise<VisitStudyVisitRow[]>
 }

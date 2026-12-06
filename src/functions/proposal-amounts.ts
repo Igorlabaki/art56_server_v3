@@ -12,6 +12,41 @@ import {
     wallClockYear,
 } from "./wall-clock-datetime";
 
+import { HttpBadRequestError } from "../errors/errors-type/htttp-bad-request-error";
+
+export function supportsGuestExemption(model: PricingModel): boolean {
+    return model === "PER_PERSON" || model === "PER_PERSON_HOUR";
+}
+
+export function validateGuestExemption(count: number, guests: number, model: PricingModel): number {
+    if (!Number.isInteger(count) || count < 0 || count > guests) {
+        throw new HttpBadRequestError("Informe uma quantidade de convidados isentos entre zero e o total de convidados.");
+    }
+    if (count > 0 && !supportsGuestExemption(model)) {
+        throw new HttpBadRequestError("Esta modalidade não permite isentar convidados da locação.");
+    }
+    return count;
+}
+
+export function validateHalfGuestCount(count: number, guests: number, model: PricingModel): number {
+    if (!Number.isInteger(count) || count < 0 || count > guests) {
+        throw new HttpBadRequestError("Informe uma quantidade de convidados meia entre zero e o total de convidados.");
+    }
+    if (count > 0 && !supportsGuestExemption(model)) {
+        throw new HttpBadRequestError("Esta modalidade não permite cobrar meia na locação.");
+    }
+    return count;
+}
+
+export function validateGuestSplit(exempt: number, half: number, guests: number, model: PricingModel) {
+    const exemptCount = validateGuestExemption(exempt, guests, model);
+    const halfCount = validateHalfGuestCount(half, guests, model);
+    if (exemptCount + halfCount > guests) {
+        throw new HttpBadRequestError("Isentos e meia, somados, não passam do total de convidados.");
+    }
+    return { exemptCount, halfCount, billableGuests: guests - exemptCount - halfCount / 2 };
+}
+
 export type VenueForAmounts = {
     id: string;
     pricingModel: PricingModel;
@@ -31,6 +66,9 @@ export type ProposalAmounts = {
     extraHourPrice: number;
     totalAmount: number;
     minimumApplied: boolean;
+    extraHoursAvailable?: number;
+    automaticExtraHourPrice?: number;
+    extraHourCourtesyQuantity?: number;
 };
 
 export type AdjustedUnitPrice = {
@@ -118,27 +156,62 @@ export function calcProposalAmounts(input: {
     guestNumber: number;
     services: number;
     nights?: number;
+    exemptGuestCount?: number;
+    halfGuestCount?: number;
+    extraHourCourtesyQuantity?: number;
+    previewExtras?: boolean;
+    extraHourPriceCents?: number | null;
+    clampExtraCourtesy?: boolean;
 }): ProposalAmounts | null {
     const { venue, unitPrice, guestNumber, startDate, services } = input;
     const duration = calcEventDuration(input.startDate, input.endDate);
+    const rawExtras = supportsGuestExemption(venue.pricingModel) && venue.standardEventDuration
+        ? calcExtraHoursQty(duration, venue.standardEventDuration) : 0;
+    const negotiatedExtraRate = input.extraHourPriceCents == null ? undefined : input.extraHourPriceCents / 100;
+    if (negotiatedExtraRate !== undefined && (!Number.isInteger(input.extraHourPriceCents) || negotiatedExtraRate <= 0 || (!input.clampExtraCourtesy && rawExtras <= 0))) {
+        throw new HttpBadRequestError("Ajuste o preço somente para uma linha com horas extras.");
+    }
+    const requestedCourtesy = input.extraHourCourtesyQuantity ?? 0;
+    const extraCourtesy = input.clampExtraCourtesy ? Math.min(requestedCourtesy, rawExtras) : requestedCourtesy;
+    if (!Number.isInteger(extraCourtesy) || extraCourtesy < 0 || extraCourtesy > rawExtras) {
+        throw new HttpBadRequestError("Informe uma cortesia entre zero e as horas extras da locação.");
+    }
+    const { billableGuests } = validateGuestSplit(
+        input.exemptGuestCount ?? 0,
+        input.halfGuestCount ?? 0,
+        guestNumber,
+        venue.pricingModel,
+    );
 
-    if (venue.pricingModel === "PER_PERSON" && venue.pricePerPerson) {
-        return perPersonAmounts(guestNumber, unitPrice, duration, venue, startDate, services);
+    const perPersonExtraRate = calcExtraHourPrice(billableGuests * unitPrice);
+    const withExtras = (amounts: ProposalAmounts, automaticExtraHourPrice: number): ProposalAmounts => input.previewExtras || extraCourtesy > 0
+        ? { ...amounts, extraHoursAvailable: rawExtras, extraHourCourtesyQuantity: extraCourtesy, automaticExtraHourPrice }
+        : amounts;
+
+    if ((venue.pricingModel === "PER_PERSON" && venue.pricePerPerson) ||
+        (venue.pricingModel === "PER_PERSON_HOUR" && venue.pricePerPersonHour && input.hasMonthlyRevenue)) {
+        return withExtras(applyMinimum({
+            basePrice: billableGuests * unitPrice,
+            extraHoursQty: rawExtras - extraCourtesy,
+            extraHourPrice: negotiatedExtraRate ?? perPersonExtraRate,
+            venue,
+            startDate,
+            services,
+        }), perPersonExtraRate);
     }
 
     if (venue.pricingModel === "PER_PERSON_HOUR" && venue.pricePerPersonHour) {
-        if (input.hasMonthlyRevenue) {
-            return perPersonAmounts(guestNumber, unitPrice, duration, venue, startDate, services);
-        }
-        const basePrice = duration * (guestNumber * unitPrice);
-        return applyMinimum({
+        const hourlyRate = billableGuests * unitPrice;
+        const itemizeExtras = extraCourtesy > 0 || (negotiatedExtraRate !== undefined && rawExtras > 0);
+        const basePrice = (itemizeExtras ? duration - rawExtras : duration) * hourlyRate;
+        return withExtras(applyMinimum({
             basePrice,
-            extraHoursQty: 0,
-            extraHourPrice: duration ? basePrice / duration : 0,
+            extraHoursQty: itemizeExtras ? rawExtras - extraCourtesy : 0,
+            extraHourPrice: duration ? negotiatedExtraRate ?? hourlyRate : 0,
             services,
             venue,
             startDate,
-        });
+        }), hourlyRate);
     }
 
     if (venue.pricingModel === "PER_DAY" && venue.pricePerDay) {
@@ -194,26 +267,4 @@ export function applyMinimum(input: {
         totalAmount: total,
         minimumApplied: false,
     };
-}
-
-function perPersonAmounts(
-    guestNumber: number,
-    unitPrice: number,
-    duration: number,
-    venue: VenueForAmounts,
-    startDate: Date,
-    services: number,
-): ProposalAmounts {
-    const basePrice = guestNumber * unitPrice;
-    const extraHoursQty = venue.standardEventDuration
-        ? calcExtraHoursQty(duration, venue.standardEventDuration)
-        : 0;
-    return applyMinimum({
-        basePrice,
-        extraHoursQty,
-        extraHourPrice: calcExtraHourPrice(basePrice),
-        services,
-        venue,
-        startDate,
-    });
 }

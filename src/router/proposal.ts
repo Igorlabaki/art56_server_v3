@@ -17,9 +17,120 @@ import { replaceProposalIndicationsFactory } from "../use-cases/proposal/replace
 import { listProposalIndicationsFactory } from "../use-cases/proposal/list-proposal-indications/factory-list-proposal-indications";
 import { quoteProposalFactory } from "../use-cases/proposal/quote-proposal/factory-quote-proposal";
 import { AuthenticatedRequest } from "../types/authenticated-request";
+import { handleErrors } from "../errors/error-handler";
+import { managePoll, managePublicOptionPoll, readPoll, readPublicOptionPoll, votePoll, writePublicPollVote } from "../use-cases/proposal/proposal-option-polls";
+import {
+    chooseProposalOption, confirmPublicProposalOption, readProposalOptionEditor,
+    readPublicProposalOptions, saveProposalOptions, writeProposalOptionEditor,
+    previewPublicOptionAdjustment, proposalGeneralDetails, quoteOptionAdjustment, updateProposalGeneralDetails,
+} from "../use-cases/proposal/proposal-options";
 
 
 const proposalRoutes = Router()
+
+let pollRateWindow = 0;
+const pollRequests = new Map<string, number>();
+proposalRoutes.use(["/option-polls", "/presentation/:proposalId/options/poll", "/presentation/:proposalId/options/quote"], (req, res, next) => {
+    const minute = Math.floor(Date.now() / 60_000);
+    if (minute !== pollRateWindow) {
+        pollRequests.clear();
+        pollRateWindow = minute;
+    }
+    const address = req.ip ?? "unknown";
+    const used = pollRequests.get(address) ?? 0;
+    if (used >= 60 || (!pollRequests.has(address) && pollRequests.size >= 10_000)) {
+        res.status(429).json({ message: "Aguarde antes de tentar novamente." });
+        return;
+    }
+    pollRequests.set(address, used + 1);
+    next();
+});
+
+proposalRoutes.post("/presentation/:proposalId/options/poll", async (req, res) => {
+    try {
+        res.set("Cache-Control", "no-store").json({ data: await managePublicOptionPoll(req.params.proposalId, managePoll.parse(req.body)) });
+    } catch (error) {
+        const { statusCode, body } = handleErrors(error);
+        res.status(statusCode).json(body);
+    }
+});
+
+proposalRoutes.post("/option-polls/:pollId/read", async (req, res) => {
+    try {
+        res.set("Cache-Control", "no-store").json({ data: await readPublicOptionPoll(req.params.pollId, readPoll.parse(req.body).voter) });
+    } catch (error) {
+        const { statusCode, body } = handleErrors(error);
+        res.status(statusCode).json(body);
+    }
+});
+
+proposalRoutes.post("/option-polls/:pollId/vote", async (req, res) => {
+    try {
+        res.set("Cache-Control", "no-store").json({ data: await writePublicPollVote(req.params.pollId, votePoll.parse(req.body)) });
+    } catch (error) {
+        const { statusCode, body } = handleErrors(error);
+        res.status(statusCode).json(body);
+    }
+});
+
+proposalRoutes.get("/options/:proposalId", ensureAuthenticate, async (req, res) => {
+    try {
+        res.json({ data: await readProposalOptionEditor(req.params.proposalId, (req as AuthenticatedRequest).user?.id) });
+    } catch (error) {
+        const { statusCode, body } = handleErrors(error);
+        res.status(statusCode).json(body);
+    }
+});
+
+proposalRoutes.put("/options/:proposalId", ensureAuthenticate, async (req, res) => {
+    try {
+        res.json({ data: await writeProposalOptionEditor(
+            req.params.proposalId, (req as AuthenticatedRequest).user?.id, saveProposalOptions.parse(req.body),
+        ) });
+    } catch (error) {
+        const { statusCode, body } = handleErrors(error);
+        res.status(statusCode).json(body);
+    }
+});
+
+proposalRoutes.patch("/options/:proposalId/general-details", ensureAuthenticate, async (req, res) => {
+    try {
+        await updateProposalGeneralDetails(
+            req.params.proposalId, (req as AuthenticatedRequest).user?.id, proposalGeneralDetails.parse(req.body),
+        );
+        res.status(204).end();
+    } catch (error) {
+        const { statusCode, body } = handleErrors(error);
+        res.status(statusCode).json(body);
+    }
+});
+
+proposalRoutes.get("/presentation/:proposalId/options", async (req, res) => {
+    try {
+        res.json({ data: await readPublicProposalOptions(req.params.proposalId) });
+    } catch (error) {
+        const { statusCode, body } = handleErrors(error);
+        res.status(statusCode).json(body);
+    }
+});
+
+proposalRoutes.post("/presentation/:proposalId/options/choose", async (req, res) => {
+    try {
+        res.json({ data: await confirmPublicProposalOption(req.params.proposalId, chooseProposalOption.parse(req.body)) });
+    } catch (error) {
+        const { statusCode, body } = handleErrors(error);
+        res.status(statusCode).json(body);
+    }
+});
+
+proposalRoutes.post("/presentation/:proposalId/options/quote", async (req, res) => {
+    try {
+        res.json({ data: await previewPublicOptionAdjustment(req.params.proposalId, quoteOptionAdjustment.parse(req.body)) });
+    } catch (error) {
+        const { statusCode, body } = handleErrors(error);
+        res.status(statusCode).json(body);
+    }
+});
 
 
 

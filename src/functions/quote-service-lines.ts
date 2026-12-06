@@ -1,3 +1,4 @@
+import type { NegotiatedServicePrice } from "../zod/proposal/negotiated-prices-schema";
 import { calcEventDuration } from "./calc-event-duration";
 import { HttpBadRequestError } from "../errors/errors-type/htttp-bad-request-error";
 
@@ -8,6 +9,7 @@ export interface ServiceForQuote {
     venueId: string;
     price: number;
     pricingType: ServicePricingType;
+    name?: string;
 }
 
 export interface ServiceQuoteLine {
@@ -17,6 +19,8 @@ export interface ServiceQuoteLine {
     quantity: number;
     courtesyQuantity: number;
     amount: number;
+    negotiatedPrice?: boolean;
+    name?: string;
 }
 
 export type CourtesyMode = "strict" | "clamp";
@@ -42,10 +46,21 @@ export function quoteServiceLines(input: {
     hoursByServiceId?: Record<string, number>;
     courtesyByServiceId?: Record<string, number>;
     courtesyMode?: CourtesyMode;
+    negotiatedPrices?: NegotiatedServicePrice[];
 }): ServiceQuoteLine[] {
     const byId = new Map(input.services.map((service) => [service.id, service]));
     const hours = calcEventDuration(input.startDate, input.endDate);
     const seen = new Set<string>();
+    const overrides = new Map<string, NegotiatedServicePrice>();
+    for (const price of input.negotiatedPrices ?? []) {
+        const service = byId.get(price.serviceId);
+        if (!input.serviceIds.includes(price.serviceId) || service?.pricingType !== price.pricingType ||
+            overrides.has(price.serviceId) || !Number.isSafeInteger(price.unitPriceCents) || price.unitPriceCents < 1) {
+            if (input.courtesyMode === "clamp") continue;
+            throw new HttpBadRequestError("Revise os preços negociados dos serviços selecionados.");
+        }
+        overrides.set(price.serviceId, price);
+    }
 
     return input.serviceIds.filter((serviceId) => {
         if (seen.has(serviceId)) return false;
@@ -67,14 +82,25 @@ export function quoteServiceLines(input: {
             input.courtesyByServiceId,
             input.courtesyMode ?? "strict",
         );
+        const negotiated = overrides.get(serviceId);
+        const unitPrice = negotiated ? negotiated.unitPriceCents / 100 : service.price;
         return {
             serviceId: service.id,
             pricingType: service.pricingType,
-            unitPrice: service.price,
+            unitPrice,
+            ...(negotiated ? { negotiatedPrice: true } : {}),
             quantity,
             courtesyQuantity,
-            amount: service.price * (quantity - courtesyQuantity),
+            amount: unitPrice * (quantity - courtesyQuantity),
         };
+    });
+}
+
+export function storedNegotiatedPrices(lines: Array<{ serviceId: string; negotiatedPrice?: boolean; pricingType?: string | null; unitPrice?: number | null }> = []): NegotiatedServicePrice[] {
+    return lines.flatMap((line) => {
+        if (!line.negotiatedPrice || !line.unitPrice || !line.pricingType ||
+            (line.pricingType !== "FIXED" && line.pricingType !== "PER_HOUR" && line.pricingType !== "PER_PERSON")) return [];
+        return [{ serviceId: line.serviceId, pricingType: line.pricingType, unitPriceCents: Math.round(line.unitPrice * 100) }];
     });
 }
 

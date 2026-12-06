@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { negotiatedPriceCents, negotiatedServicePrices } from "./negotiated-prices-schema";
 import { optionalProposalEmail } from "./proposal-email-schema";
 import { EVENT_CATEGORIES } from "../../functions/event-category";
 import { serviceCourtesySchema } from "./service-courtesy-schema";
@@ -20,6 +21,11 @@ export const updateProposalPerPersonRequestParams = z.object({
         knowsVenue: z.boolean(),
         email: optionalProposalEmail,
         totalAmountInput: z.string(),
+        extraHourPriceCents: negotiatedPriceCents.nullable().optional(),
+        negotiatedServicePrices,
+        extraHourCourtesyQuantity: z.number().nonnegative().optional(),
+        exemptGuestCount: z.number().int().nonnegative().optional(),
+        halfGuestCount: z.number().int().nonnegative().optional(),
         discountPercent: z.number().optional(),
         userId: z.string().optional(),
         serviceIds: z.array(z.string()),

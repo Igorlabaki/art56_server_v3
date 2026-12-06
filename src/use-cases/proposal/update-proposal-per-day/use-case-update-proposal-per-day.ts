@@ -5,6 +5,7 @@ import { transformDate } from "../../../functions/transform-date";
 import { resolveVenueMinimumPrice } from "../../../functions/resolve-minimum-price";
 import { adjustProposalUnitPrice } from "../../../functions/adjust-proposal-unit-price";
 import { UserRepositoryInterface } from "../../../repositories/interface/user-repository-interface";
+import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
 import { UpdateProposalInDbParam } from "../../../zod/proposal/update-proposal-in-db-params-schema";
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error";
 import { VenueRepositoryInterface } from "../../../repositories/interface/venue-repository-interface";
@@ -37,6 +38,9 @@ class UpdateProposalPerDayUseCase {
 
         if (!proposal) {
             throw new HttpResourceNotFoundError("Orcamento")
+        }
+        if (proposal.optionSet?.publishedRevision || (proposal.optionSet?.draftOptionCount ?? 0) > 1) {
+            throw new HttpBadRequestError("Use Gerenciar opções para alterar a composição do orçamento.");
         }
         //
 

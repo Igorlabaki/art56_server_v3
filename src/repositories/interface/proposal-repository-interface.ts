@@ -23,6 +23,10 @@ export interface CreateProposalInDbParams {
   serviceLines?: ServiceQuoteLine[]
   description: string
   totalAmount: number
+  extraHourPriceCents?: number | null
+  extraHourCourtesyQuantity?: number
+  exemptGuestCount?: number
+  halfGuestCount?: number
   discountPercent?: number
   discountAmount?: number
   knowsVenue: boolean
@@ -32,13 +36,16 @@ export interface CreateProposalInDbParams {
 }
 
 export type ProposalWithRelations = Proposal & {
+  optionSet?: { publishedRevision: number; selectedOptionId: string | null; draftOptionCount?: number } | null;
   payments: Payment[]; 
   personList: Person[];
+  proposalServices?: Pick<import("@prisma/client").ProposalService, "serviceId" | "unitPrice" | "pricingType" | "negotiatedPrice">[];
 };
 
 export type ProposalListStatus = "ABERTO" | "FECHADO";
 
 export interface ProposalListRow {
+  optionAmountRange?: { min: number; max: number };
   id: string;
   completeClientName: string;
   email: string | null;
@@ -94,7 +101,7 @@ export interface ListProposalDbQuery {
 
 export interface UpdateProposalServices{
   proposalId: string;
-  serviceIds: string[]
+  serviceIds?: string[]
   serviceLines?: ServiceQuoteLine[]
 }
 
@@ -248,6 +255,28 @@ export interface EventOriginReportRow {
   neighborhood: string | null;
 }
 
+export interface VisitStudyLinkedQuery {
+  venueId: string;
+  proposalIds: string[];
+}
+
+export interface VisitStudyLinkedRow {
+  id: string;
+  approved: boolean;
+  closings: { type: string; createdAt: Date }[];
+}
+
+export interface VisitStudyComparisonQuery {
+  venueId: string;
+  range: { gte: Date; lt: Date };
+}
+
+export interface VisitStudyComparisonRow {
+  id: string;
+  approved: boolean;
+  hasVisit: boolean;
+}
+
 export interface AdsReportProposalRow {
   createdAt: Date;
   trafficSource: TrafficSource;
@@ -280,4 +309,6 @@ export interface ProposalRepositoryInterface {
   eventProfileRows: (where: ReportProposalWhere) => Promise<EventProfileReportRow[]>
   eventOriginRows: (where: ReportProposalWhere) => Promise<EventOriginReportRow[]>
   adsReportRows: (where: ReportProposalWhere) => Promise<AdsReportProposalRow[]>
+  visitStudyLinked: (query: VisitStudyLinkedQuery) => Promise<VisitStudyLinkedRow[]>
+  visitStudyComparison: (query: VisitStudyComparisonQuery) => Promise<VisitStudyComparisonRow[]>
 }

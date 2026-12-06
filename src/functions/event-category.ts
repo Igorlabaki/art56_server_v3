@@ -13,19 +13,21 @@ function isEventCategory(value: unknown): value is EventCategory {
 export interface EventCategoryCount {
     key: EventCategory | null;
     count: number;
+    amount: number;
 }
 
-/** Uma entrada por categoria, na ordem da lista, mais `null` para quem nao tem categoria. */
-export function eventCategoryCounts(rows: { eventCategory: string | null; count: number }[]): EventCategoryCount[] {
-    const counts = new Map<EventCategory | null, number>([
-        ...EVENT_CATEGORIES.map((key) => [key, 0] as const),
-        [null, 0],
+/** Uma entrada por categoria, na ordem da lista, mais `null` para quem nao tem categoria. `amount` soma `totalAmount`. */
+export function eventCategoryCounts(rows: { eventCategory: string | null; count: number; amount?: number }[]): EventCategoryCount[] {
+    const counts = new Map<EventCategory | null, { count: number; amount: number }>([
+        ...EVENT_CATEGORIES.map((key) => [key, { count: 0, amount: 0 }] as const),
+        [null, { count: 0, amount: 0 }],
     ]);
-    rows.forEach(({ eventCategory, count }) => {
+    rows.forEach(({ eventCategory, count, amount }) => {
         const key = eventCategory === null ? null : isEventCategory(eventCategory) ? eventCategory : "OTHER";
-        counts.set(key, (counts.get(key) ?? 0) + count);
+        const current = counts.get(key) ?? { count: 0, amount: 0 };
+        counts.set(key, { count: current.count + count, amount: current.amount + (amount || 0) });
     });
-    return [...counts].map(([key, count]) => ({ key, count }));
+    return [...counts].map(([key, value]) => ({ key, count: value.count, amount: value.amount }));
 }
 
 export function resolveEventCategory(type: string, value: unknown): EventCategory | null {

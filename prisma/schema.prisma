@@ -162,6 +162,10 @@ model Proposal {
   extraHoursQty       Int
   extraHourPrice      Float
   totalAmount         Float
+  extraHourPriceCents    Int?
+  extraHourCourtesyQuantity Int           @default(0)
+  exemptGuestCount    Int                  @default(0)
+  halfGuestCount      Int                  @default(0)
   discountPercent     Float                @default(0)
   discountAmount      Float                @default(0)
   termsAccepted       Boolean              @default(false)
@@ -183,6 +187,9 @@ model Proposal {
   scheduleList        Schedule[]
   documents           Document[]
   indications         ProposalIndication[]
+  optionSet           ProposalOptionSet?
+  optionAcceptances   ProposalOptionAcceptance[]
+  optionPolls         ProposalOptionPoll[]
 
   @@index([venueId])
   @@index([venueId, startDate])
@@ -190,6 +197,63 @@ model Proposal {
   @@index([email, startDate])
   @@index([completeClientName, startDate])
   @@map("proposal")
+}
+
+model ProposalOptionSet {
+  proposalId        String    @id
+  draftRevision     Int       @default(0)
+  draft             Json
+  publishedRevision Int       @default(0)
+  published         Json?
+  minAmount         Float?
+  maxAmount         Float?
+  choiceDigest      String?   @db.Char(64)
+  selectedOptionId  String?
+  selectedAt        DateTime?
+  proposal          Proposal  @relation(fields: [proposalId], references: [id], onDelete: Cascade)
+
+  @@map("proposal_option_set")
+}
+
+model ProposalOptionAcceptance {
+  proposalId String
+  revision   Int
+  optionId   String
+  snapshot   Json
+  acceptedAt DateTime @default(now())
+  proposal   Proposal @relation(fields: [proposalId], references: [id], onDelete: Cascade)
+
+  @@id([proposalId, revision])
+  @@map("proposal_option_acceptance")
+}
+
+model ProposalOptionPoll {
+  id         String   @id
+  proposalId String
+  revision   Int
+  activeKey  String?  @unique
+  question   String   @db.VarChar(160)
+  showPrices Boolean
+  options    Json
+  deadline   DateTime?
+  closedAt   DateTime?
+  createdAt  DateTime @default(now())
+  proposal   Proposal @relation(fields: [proposalId], references: [id], onDelete: Cascade)
+  votes      ProposalOptionPollVote[]
+
+  @@index([proposalId, revision, createdAt])
+  @@map("proposal_option_poll")
+}
+
+model ProposalOptionPollVote {
+  pollId   String
+  voterKey String @db.Char(64)
+  optionId String
+  poll     ProposalOptionPoll @relation(fields: [pollId], references: [id], onDelete: Cascade)
+
+  @@id([pollId, voterKey])
+  @@index([pollId, optionId])
+  @@map("proposal_option_poll_vote")
 }
 
 model History {
@@ -223,6 +287,7 @@ model Person {
 }
 
 model ProposalService {
+  negotiatedPrice Boolean @default(false)
   id               String              @id @default(uuid())
   proposalId       String
   serviceId        String

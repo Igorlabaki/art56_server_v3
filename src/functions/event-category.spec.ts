@@ -25,29 +25,30 @@ describe("categoria do evento", () => {
 describe("contagem por categoria do evento", () => {
     it("devolve todas as categorias e o sem categoria, inclusive com zero", () => {
         expect(eventCategoryCounts([
-            { eventCategory: "BIRTHDAY", count: 31 },
-            { eventCategory: null, count: 40 },
+            { eventCategory: "BIRTHDAY", count: 31, amount: 1500 },
+            { eventCategory: null, count: 40, amount: 800 },
         ])).toEqual([
-            { key: "CORPORATE", count: 0 },
-            { key: "BIRTHDAY", count: 31 },
-            { key: "BACHELOR_PARTY", count: 0 },
-            { key: "WEDDING", count: 0 },
-            { key: "COFFEE_BREAK", count: 0 },
-            { key: "OTHER", count: 0 },
-            { key: null, count: 40 },
+            { key: "CORPORATE", count: 0, amount: 0 },
+            { key: "BIRTHDAY", count: 31, amount: 1500 },
+            { key: "BACHELOR_PARTY", count: 0, amount: 0 },
+            { key: "WEDDING", count: 0, amount: 0 },
+            { key: "COFFEE_BREAK", count: 0, amount: 0 },
+            { key: "OTHER", count: 0, amount: 0 },
+            { key: null, count: 40, amount: 800 },
         ]);
     });
 
     it("soma valor desconhecido em outro", () => {
         const counts = eventCategoryCounts([
-            { eventCategory: "OTHER", count: 2 },
-            { eventCategory: "FESTA", count: 3 },
+            { eventCategory: "OTHER", count: 2, amount: 100 },
+            { eventCategory: "FESTA", count: 3, amount: 250.5 },
         ]);
-        expect(counts.find((item) => item.key === "OTHER")?.count).toBe(5);
+        expect(counts.find((item) => item.key === "OTHER")).toMatchObject({ count: 5, amount: 350.5 });
         expect(counts.reduce((sum, item) => sum + item.count, 0)).toBe(5);
+        expect(counts.reduce((sum, item) => sum + item.amount, 0)).toBe(350.5);
     });
 
     it("sem propostas devolve tudo zerado", () => {
-        expect(eventCategoryCounts([]).every((item) => item.count === 0)).toBe(true);
+        expect(eventCategoryCounts([]).every((item) => item.count === 0 && item.amount === 0)).toBe(true);
     });
 });

@@ -1,5 +1,5 @@
 import { Prisma, PrismaClient, Proposal } from "@prisma/client"
-import { AdsReportProposalRow, EventOriginReportRow, EventProfileReportRow, LeadTimeReportRow, ListProposalDbQuery, ProposalListDailyBucket, ProposalListRow, ProposalWindowQuery, ReportProposalWhere, ServiceAdherenceReportRow } from "../interface/proposal-repository-interface";
+import { AdsReportProposalRow, EventOriginReportRow, EventProfileReportRow, LeadTimeReportRow, ListProposalDbQuery, ProposalListDailyBucket, ProposalListRow, ProposalWindowQuery, ReportProposalWhere, ServiceAdherenceReportRow, VisitStudyComparisonQuery, VisitStudyComparisonRow, VisitStudyLinkedQuery, VisitStudyLinkedRow } from "../interface/proposal-repository-interface";
 import { UpdateProposalInDbParam } from "../../zod/proposal/update-proposal-in-db-params-schema";
 import { CreateProposalInDbParams, ImageChoiceUpdate, MonthlyRevenueAnalysisParams, MonthProposalDataCount, ProposalPresentationRecord, ProposalRepositoryInterface, ProposalWithRelations, TrafegoCountResponse, TrafficSourceTypes, UpdateProposalServices, VenueImagesForChoice, VenueImagesForReorder } from "../interface/proposal-repository-interface"
 import { GetTrafficCountVenueDbSchema } from "../../zod/venue/get-venue-traffic-count-db-schema";
@@ -9,9 +9,11 @@ import { sortImagePositionUpdates } from "../../functions/plan-visible-image-pos
 import { ServiceQuoteLine } from "../../functions/quote-service-lines";
 import { MonthlyAverageProposal, yearsProposalWhere } from "../../functions/monthly-average-by-years";
 import { revenueEventWhere, revenueYears } from "../../functions/same-month-revenue-by-year";
+import { OCCUPANCY_GROUPS } from "../../functions/report-occupancy";
 import { reportYearRange } from "../../functions/report-year-range";
 import { eventCategoryCounts } from "../../functions/event-category";
 import { createWithUniquePublicCode, proposalPublicLookup, resolveProposalId } from "../../functions/proposal-public-key";
+import { proposalServiceWrite, syncProposalServiceIds } from "../../functions/proposal-service-sync";
 export class PrismaProposalRepository implements ProposalRepositoryInterface {
 
   constructor(private readonly prisma: PrismaClient) { }
@@ -57,7 +59,8 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
 
   async update(reference: UpdateProposalInDbParam): Promise<Proposal | null> {
     const { serviceIds, serviceLines, ...rest } = reference.data
-    if (serviceLines) {
+    const write = proposalServiceWrite(serviceIds, serviceLines !== undefined)
+    if (write.kind === "replace") {
       return await this.prisma.proposal.update({
         where: { id: reference.proposalId },
         data: {
@@ -69,37 +72,21 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
         },
       })
     }
-    const currentServices = await this.prisma.proposal.findUnique({
-      where: { id: reference.proposalId },
-      include: {
-        proposalServices: {
-          select: { serviceId: true },
-        },
-      },
-    });
+    if (write.kind === "preserve") {
+      return await this.prisma.proposal.update({
+        where: { id: reference.proposalId },
+        data: rest,
+      })
+    }
 
-    const services = reference.data.serviceIds
-    const currentOwnerIds = currentServices?.proposalServices.map((relation) => relation.serviceId) || [];
-
-    const ownersToConnect = services?.filter((id) => !currentOwnerIds.includes(id)) || [];
-    const ownersToDisconnect = currentOwnerIds.filter((id) => !services?.includes(id)) || [];
-
+    const currentServiceIds = await this.currentServiceIds(reference.proposalId)
+    const { connect, disconnect } = syncProposalServiceIds(currentServiceIds, serviceIds ?? [])
     return await this.prisma.proposal.update({
-      where: {
-        id: reference.proposalId
-      },
+      where: { id: reference.proposalId },
       data: {
         ...rest,
-        proposalServices: {
-          create: ownersToConnect.map((serviceId) => ({
-            service: { connect: { id: serviceId } }, // Relaciona o owner
-          })),
-          deleteMany: ownersToDisconnect.map((serviceId) => ({
-            serviceId,
-            proposalId: reference.proposalId
-          })),
-        },
-      }
+        proposalServices: this.serviceIdSync(reference.proposalId, connect, disconnect),
+      },
     })
   }
 
@@ -116,7 +103,11 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
   async updateServices({ serviceIds, serviceLines, proposalId }: UpdateProposalServices): Promise<Proposal | null> {
     const id = await this.proposalIdFromKey(proposalId);
     if (!id) return null;
-    if (serviceLines) {
+    const write = proposalServiceWrite(serviceIds, serviceLines !== undefined)
+    if (write.kind === "preserve") {
+      return await this.prisma.proposal.findUnique({ where: { id } })
+    }
+    if (write.kind === "replace") {
       return await this.prisma.proposal.update({
         where: { id },
         data: {
@@ -127,37 +118,37 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
         },
       })
     }
-    const currentServices = await this.prisma.proposal.findUnique({
+    const { connect, disconnect } = syncProposalServiceIds(await this.currentServiceIds(id), serviceIds ?? [])
+    return await this.prisma.proposal.update({
       where: { id },
+      data: {
+        proposalServices: this.serviceIdSync(id, connect, disconnect),
+      },
+    })
+  }
+
+  private async currentServiceIds(proposalId: string): Promise<string[]> {
+    const currentServices = await this.prisma.proposal.findUnique({
+      where: { id: proposalId },
       include: {
         proposalServices: {
           select: { serviceId: true },
         },
       },
     });
+    return currentServices?.proposalServices.map((relation) => relation.serviceId) || [];
+  }
 
-    const services = serviceIds
-    const currentOwnerIds = currentServices?.proposalServices.map((relation) => relation.serviceId) || [];
-
-    const ownersToConnect = services?.filter((id) => !currentOwnerIds.includes(id)) || [];
-    const ownersToDisconnect = currentOwnerIds.filter((id) => !services?.includes(id)) || [];
-
-    return await this.prisma.proposal.update({
-      where: {
-        id
-      },
-      data: {
-        proposalServices: {
-          create: ownersToConnect.map((serviceId) => ({
-            service: { connect: { id: serviceId } },
-          })),
-          deleteMany: ownersToDisconnect.map((serviceId) => ({
-            serviceId,
-            proposalId: id
-          })),
-        },
-      }
-    })
+  private serviceIdSync(proposalId: string, connect: string[], disconnect: string[]) {
+    return {
+      create: connect.map((serviceId) => ({
+        service: { connect: { id: serviceId } },
+      })),
+      deleteMany: disconnect.map((serviceId) => ({
+        serviceId,
+        proposalId,
+      })),
+    }
   }
 
   async trafficCount({ year, venueId, approved }: GetTrafficCountVenueDbSchema): Promise<TrafegoCountResponse | null> {
@@ -180,6 +171,9 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
         by: ["eventCategory"],
         _count: {
           _all: true,
+        },
+        _sum: {
+          totalAmount: true,
         },
         where,
       }),
@@ -229,7 +223,11 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
     );
 
     const categories = eventCategoryCounts(
-      categoryCounts.map((item) => ({ eventCategory: item.eventCategory, count: item._count._all }))
+      categoryCounts.map((item) => ({
+        eventCategory: item.eventCategory,
+        count: item._count._all,
+        amount: item._sum.totalAmount ?? 0,
+      }))
     );
 
     return { all: trafficData.all, sortedSources, categories };
@@ -239,9 +237,10 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
   async getById(reference: string): Promise<ProposalWithRelations | null> {
     const lookup = proposalPublicLookup(reference);
     if (!lookup) return null;
-    return await this.prisma.proposal.findUnique({
+    const proposal = await this.prisma.proposal.findUnique({
       where: lookup.kind === "id" ? { id: lookup.id } : { publicCode: lookup.code },
       include: {
+        optionSet: { select: { publishedRevision: true, selectedOptionId: true, draft: true } },
         proposalServices: {
           include: {
             service: true
@@ -263,7 +262,12 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
           }
         },
       }
-    })
+    });
+    if (!proposal) return null;
+    const { optionSet, ...details } = proposal;
+    if (!optionSet) return { ...details, optionSet: null };
+    const { draft, ...publication } = optionSet;
+    return { ...details, optionSet: { ...publication, draftOptionCount: Array.isArray(draft) ? draft.length : 0 } };
   }
 
   async getPresentation(proposalId: string): Promise<ProposalPresentationRecord | null> {
@@ -553,7 +557,15 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
         OR: whatsappTerms(query.whatsapp).map((term) => ({ whatsapp: { contains: term } })),
       }),
       ...(query.approved !== undefined && { approved: query.approved }),
-      ...(query.minAmount !== undefined && { totalAmount: { gte: query.minAmount } }),
+      ...(query.minAmount !== undefined && { AND: [{
+        OR: [
+          { optionSet: { is: { publishedRevision: { gt: 0 }, selectedOptionId: null, maxAmount: { gte: query.minAmount } } } },
+          {
+            optionSet: { isNot: { publishedRevision: { gt: 0 }, selectedOptionId: null } },
+            totalAmount: { gte: query.minAmount },
+          },
+        ],
+      }] }),
       ...(query.range && {
         startDate: { gte: query.range.gte, lt: query.range.lt },
       }),
@@ -575,11 +587,19 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
       totalAmount: true,
       approved: true,
       createdAt: true,
+      optionSet: { select: { publishedRevision: true, selectedOptionId: true, minAmount: true, maxAmount: true } },
     };
+
+    const listItem = ({ optionSet, ...row }: Prisma.ProposalGetPayload<{ select: typeof select }>): ProposalListRow => ({
+      ...row,
+      ...(optionSet?.publishedRevision && !optionSet.selectedOptionId && optionSet.minAmount != null && optionSet.maxAmount != null
+        ? { optionAmountRange: { min: optionSet.minAmount, max: optionSet.maxAmount } }
+        : {}),
+    });
 
     if (query.take === undefined) {
       const items = await this.prisma.proposal.findMany({ where, select, orderBy });
-      return { items, total: items.length };
+      return { items: items.map(listItem), total: items.length };
     }
 
     const [total, items] = await Promise.all([
@@ -593,7 +613,7 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
       }),
     ]);
 
-    return { items, total };
+    return { items: items.map(listItem), total };
   }
 
   async summarize(query: ListProposalDbQuery): Promise<ProposalListDailyBucket[]> {
@@ -777,6 +797,38 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
       select: { createdAt: true, trafficSource: true, approved: true, totalAmount: true },
     });
   }
+
+  async visitStudyLinked({ venueId, proposalIds }: VisitStudyLinkedQuery): Promise<VisitStudyLinkedRow[]> {
+    if (proposalIds.length === 0) return [];
+    const rows = await this.prisma.proposal.findMany({
+      where: { venueId, id: { in: proposalIds } },
+      select: {
+        id: true,
+        approved: true,
+        dateEvents: {
+          where: { type: { in: [...OCCUPANCY_GROUPS.events] } },
+          select: { type: true, createdAt: true },
+        },
+      },
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      approved: row.approved,
+      closings: row.dateEvents.map((event) => ({ type: event.type, createdAt: event.createdAt })),
+    }));
+  }
+
+  async visitStudyComparison({ venueId, range }: VisitStudyComparisonQuery): Promise<VisitStudyComparisonRow[]> {
+    const rows = await this.prisma.proposal.findMany({
+      where: { venueId, startDate: { gte: range.gte, lt: range.lt } },
+      select: {
+        id: true,
+        approved: true,
+        dateEvents: { where: { type: "VISIT" }, select: { id: true }, take: 1 },
+      },
+    });
+    return rows.map((row) => ({ id: row.id, approved: row.approved, hasVisit: row.dateEvents.length > 0 }));
+  }
 }
 
 function containsLike(value: string): string {
@@ -797,6 +849,7 @@ function serviceLineRows(serviceLines: StoredServiceLine[] | undefined, serviceI
       serviceId: line.serviceId,
       pricingType: line.pricingType,
       unitPrice: line.unitPrice,
+      ...(line.negotiatedPrice ? { negotiatedPrice: true } : {}),
       quantity: line.quantity,
       courtesyQuantity: line.courtesyQuantity ?? 0,
       amount: line.amount,

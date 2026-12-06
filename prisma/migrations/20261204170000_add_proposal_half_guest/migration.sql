@@ -1,0 +1,1 @@
+ALTER TABLE `proposal` ADD COLUMN `halfGuestCount` INTEGER NOT NULL DEFAULT 0;

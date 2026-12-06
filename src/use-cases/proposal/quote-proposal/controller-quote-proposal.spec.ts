@@ -9,6 +9,7 @@ const allowedKeys = [
     "totalAmountService",
     "totalAmount",
     "minimumApplied",
+    "serviceLines",
 ];
 
 const body = {
@@ -50,6 +51,14 @@ describe("QuoteProposalController", () => {
                 pricePerPerson: 100,
                 increasePercent: 20,
                 monthlyRevenue: 5000,
+                serviceLines: [{
+                    serviceId: "buffet",
+                    name: " Buffet ",
+                    amount: 500,
+                    unitPrice: 500,
+                    quantity: 1,
+                    courtesyQuantity: 0,
+                }],
             },
         }));
         const subject = new QuoteProposalController({ execute } as never);
@@ -58,12 +67,15 @@ describe("QuoteProposalController", () => {
         await subject.handle({ body, user: { id: "user-1" } } as never, resp as never);
 
         expect(resp.statusCode).toBe(200);
-        expect(execute).toHaveBeenCalledWith(expect.objectContaining({ userId: "user-1", serviceIds: [], serviceHours: [] }));
+        expect(execute).toHaveBeenCalledWith(expect.objectContaining({ userId: "user-1", serviceIds: [], serviceHours: [] }), true);
         expect(Object.keys(resp.body?.data ?? {}).sort()).toEqual([...allowedKeys].sort());
+        expect(resp.body?.data?.serviceLines).toEqual([{ serviceId: "buffet", name: "Buffet", amount: 500 }]);
         const serialized = JSON.stringify(resp.body);
         expect(serialized).not.toContain("pricePerPerson");
         expect(serialized).not.toContain("increasePercent");
         expect(serialized).not.toContain("monthlyRevenue");
+        expect(serialized).not.toContain("unitPrice");
+        expect(serialized).not.toContain("courtesyQuantity");
     });
 
     it("corpo invalido nao chama o use case", async () => {

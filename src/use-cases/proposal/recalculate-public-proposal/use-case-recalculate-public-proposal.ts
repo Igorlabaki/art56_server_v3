@@ -4,11 +4,12 @@ import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-reso
 import {
     adjustVenueUnitPrice,
     calcProposalAmounts,
+    supportsGuestExemption,
     ProposalAmounts,
     VenueForAmounts,
 } from "../../../functions/proposal-amounts";
 import { applyProposalDiscount, discountRemovedSuffix } from "../../../functions/proposal-discount";
-import { quoteServiceLines, sumServiceQuote } from "../../../functions/quote-service-lines";
+import { quoteServiceLines, storedNegotiatedPrices, sumServiceQuote } from "../../../functions/quote-service-lines";
 import { transformDate } from "../../../functions/transform-date";
 import {
     formatWallClockTime,
@@ -56,6 +57,9 @@ class RecalculatePublicProposalUseCase {
         if (proposal.approved || proposal.paid) {
             throw new HttpBadRequestError(CONFIRMED_MESSAGE);
         }
+        if (proposal.optionSet?.publishedRevision) {
+            throw new HttpBadRequestError("Peça ao espaço um ajuste nas opções publicadas.");
+        }
 
         if (wallClockDateIsoFromDate(proposal.startDate) !== wallClockDateIsoFromDate(proposal.endDate)) {
             throw new HttpBadRequestError(MULTI_DAY_MESSAGE);
@@ -101,9 +105,16 @@ class RecalculatePublicProposalUseCase {
             hoursByServiceId,
             courtesyByServiceId,
             courtesyMode: "clamp",
+            negotiatedPrices: storedNegotiatedPrices(storedServices),
         });
         const totalAmountService = sumServiceQuote(serviceLines);
 
+        const guestSplit = clampStoredGuestSplit(
+            proposal.exemptGuestCount ?? 0,
+            proposal.halfGuestCount ?? 0,
+            params.guestNumber,
+            supportsGuestExemption(venue.pricingModel),
+        );
         const amounts = await this.calculateAmounts({
             venue,
             startDate,
@@ -111,6 +122,10 @@ class RecalculatePublicProposalUseCase {
             guestNumber: params.guestNumber,
             services: totalAmountService,
             proposalType: proposal.type,
+            exemptGuestCount: guestSplit.exemptGuestCount,
+            halfGuestCount: guestSplit.halfGuestCount,
+            extraHourCourtesyQuantity: proposal.extraHourCourtesyQuantity,
+            extraHourPriceCents: proposal.extraHourPriceCents,
         });
 
         const storedPercent = proposal.discountPercent ?? 0;
@@ -126,6 +141,9 @@ class RecalculatePublicProposalUseCase {
                 startDate,
                 endDate,
                 guestNumber: params.guestNumber,
+                ...(proposal.exemptGuestCount ? { exemptGuestCount: guestSplit.exemptGuestCount } : {}),
+                ...(proposal.halfGuestCount ? { halfGuestCount: guestSplit.halfGuestCount } : {}),
+                ...(proposal.extraHourCourtesyQuantity ? { extraHourCourtesyQuantity: amounts.extraHourCourtesyQuantity ?? 0 } : {}),
                 basePrice: amounts.basePrice,
                 extraHoursQty: amounts.extraHoursQty,
                 extraHourPrice: amounts.extraHourPrice,
@@ -152,6 +170,9 @@ class RecalculatePublicProposalUseCase {
                 startDate,
                 endDate,
                 guestNumber: params.guestNumber,
+                ...(proposal.exemptGuestCount ? { exemptGuestCount: guestSplit.exemptGuestCount } : {}),
+                ...(proposal.halfGuestCount ? { halfGuestCount: guestSplit.halfGuestCount } : {}),
+                ...(proposal.extraHourCourtesyQuantity ? { extraHourCourtesyQuantity: amounts.extraHourCourtesyQuantity ?? 0 } : {}),
                 basePrice: amounts.basePrice,
                 extraHoursQty: amounts.extraHoursQty,
                 extraHourPrice: amounts.extraHourPrice,
@@ -167,6 +188,10 @@ class RecalculatePublicProposalUseCase {
         guestNumber: number;
         services: number;
         proposalType: ProposalType;
+        exemptGuestCount: number;
+        halfGuestCount: number;
+        extraHourCourtesyQuantity?: number;
+        extraHourPriceCents?: number | null;
     }): Promise<ProposalAmounts> {
         if (input.proposalType === "BARTER" || input.venue.pricingModel === "TIERED") {
             throw new HttpBadRequestError(NO_PRICE_MESSAGE);
@@ -188,6 +213,11 @@ class RecalculatePublicProposalUseCase {
             endDate: input.endDate,
             guestNumber: input.guestNumber,
             services: input.services,
+            exemptGuestCount: input.exemptGuestCount,
+            halfGuestCount: input.halfGuestCount,
+            extraHourCourtesyQuantity: input.extraHourCourtesyQuantity,
+            clampExtraCourtesy: true,
+            extraHourPriceCents: input.extraHourPriceCents,
         });
         if (!amounts) {
             throw new HttpBadRequestError(NO_PRICE_MESSAGE);
@@ -195,6 +225,12 @@ class RecalculatePublicProposalUseCase {
 
         return amounts;
     }
+}
+
+function clampStoredGuestSplit(exempt: number, half: number, guests: number, supported: boolean) {
+    if (!supported) return { exemptGuestCount: 0, halfGuestCount: 0 };
+    const halfGuestCount = Math.min(half, guests);
+    return { halfGuestCount, exemptGuestCount: Math.min(exempt, guests - halfGuestCount) };
 }
 
 function endHourOnTheSameDay(startHour: string, hours: number): string {
@@ -211,6 +247,8 @@ function endHourOnTheSameDay(startHour: string, hours: number): string {
 }
 
 type StoredService = {
+    negotiatedPrice?: boolean;
+    unitPrice?: number | null;
     serviceId: string;
     quantity?: number | null;
     courtesyQuantity?: number | null;

@@ -3,6 +3,7 @@ import { calcEventDuration } from "../../../functions/calc-event-duration";
 import { adjustVenueUnitPrice, calcProposalAmounts } from "../../../functions/proposal-amounts";
 import {
     assertChosenServiceHours,
+    ServiceQuoteLine,
     quoteServiceLines,
     serviceCourtesyMap,
     serviceHoursMap,
@@ -13,7 +14,7 @@ import { GoalRepositoryInterface } from "../../../repositories/interface/goal-re
 import { ProposalRepositoryInterface } from "../../../repositories/interface/proposal-repository-interface";
 import { ServiceRepositoryInterface } from "../../../repositories/interface/service-repository-interface";
 import { QuoteProposalBody } from "../../../zod/proposal/quote-proposal-schema";
-import { ProposalQuoteAuthorizer } from "../proposal-quote-authorizer";
+import { EDIT_PROPOSAL_DENIAL, ProposalQuoteAuthorizer } from "../proposal-quote-authorizer";
 
 export const NO_QUOTE_MESSAGE = "Este espaço não calcula o orçamento sozinho. Informe o Total.";
 
@@ -24,6 +25,13 @@ export type ProposalQuote = {
     totalAmountService: number;
     totalAmount: number;
     minimumApplied: boolean;
+    guestNumber?: number;
+    payingGuestCount?: number;
+    halfGuestCount?: number;
+    extraHoursAvailable?: number;
+    automaticExtraHourPrice?: number;
+    extraHourCourtesyQuantity?: number;
+    serviceLines?: ServiceQuoteLine[];
 };
 
 const BARTER_QUOTE: ProposalQuote = {
@@ -43,13 +51,16 @@ class QuoteProposalUseCase {
         private goalRepository: Pick<GoalRepositoryInterface, "findByVenueAndRevenue">,
     ) { }
 
-    async execute(params: QuoteProposalBody & { userId?: string }) {
+    async execute(params: QuoteProposalBody & { userId?: string; manualSubtotalCents?: number }, includeServiceLines = false, forOption = false,
+        publishedVenue?: Awaited<ReturnType<ProposalQuoteAuthorizer["assert"]>>) {
         const { startDate, endDate, nights } = resolveProposalPeriod(params);
-        const venue = nights === undefined
+        const venue = publishedVenue ?? (forOption
+            ? await this.authorizer.assert(params.userId, params.venueId, EDIT_PROPOSAL_DENIAL, ["EDIT_VENUE_PROPOSALS", "EDIT_VENUE_INFO"])
+            : nights === undefined
             ? await this.authorizer.assert(params.userId, params.venueId)
             : await this.authorizer.assert(params.userId, params.venueId, undefined, [
                 "VIEW_VENUE_PROPOSALS", "EDIT_VENUE_INFO", "EDIT_VENUE_PROPOSALS",
-            ]);
+            ]));
         if (params.type === "BARTER") {
             return this.respond(BARTER_QUOTE);
         }
@@ -57,7 +68,7 @@ class QuoteProposalUseCase {
         const services = await this.serviceRepository.listForQuote(venue.id, params.serviceIds);
         const hoursByServiceId = serviceHoursMap(params.serviceHours);
         assertChosenServiceHours(params.serviceIds, services, hoursByServiceId, calcEventDuration(startDate, endDate));
-        const totalAmountService = sumServiceQuote(quoteServiceLines({
+        const serviceLines = quoteServiceLines({
             venueId: venue.id,
             serviceIds: params.serviceIds,
             services,
@@ -66,9 +77,14 @@ class QuoteProposalUseCase {
             endDate,
             hoursByServiceId,
             courtesyByServiceId: serviceCourtesyMap(params.serviceCourtesy),
+            negotiatedPrices: params.negotiatedServicePrices,
+        }).map((line) => ({
+            ...line,
+            name: services.find((service) => service.id === line.serviceId)?.name?.trim() || "Serviço",
         }));
+        const totalAmountService = sumServiceQuote(serviceLines);
 
-        if (nights === undefined && venue.pricingModel !== "PER_PERSON" && venue.pricingModel !== "PER_PERSON_HOUR") {
+        if (params.manualSubtotalCents === undefined && nights === undefined && venue.pricingModel !== "PER_PERSON" && venue.pricingModel !== "PER_PERSON_HOUR") {
             throw new HttpBadRequestError(NO_QUOTE_MESSAGE);
         }
 
@@ -83,14 +99,43 @@ class QuoteProposalUseCase {
             startDate,
             endDate,
             nights,
+            exemptGuestCount: params.exemptGuestCount,
+            halfGuestCount: params.halfGuestCount,
+            extraHourCourtesyQuantity: params.extraHourCourtesyQuantity,
+            previewExtras: params.extraHourCourtesyQuantity !== undefined || params.extraHourPriceCents !== undefined,
+            extraHourPriceCents: params.extraHourPriceCents,
             guestNumber: params.guestNumber,
             services: totalAmountService,
         });
+        if (params.manualSubtotalCents !== undefined) {
+            const extraCents = Math.round((amounts ? amounts.extraHoursQty * amounts.extraHourPrice : 0) * 100);
+            const baseCents = params.manualSubtotalCents - Math.round(totalAmountService * 100) - extraCents;
+            if (baseCents < 0) {
+                throw new HttpBadRequestError("O valor negociado precisa cobrir os serviços e as horas extras.");
+            }
+            return this.respond({
+                ...(amounts || BARTER_QUOTE),
+                basePrice: baseCents / 100,
+                totalAmount: params.manualSubtotalCents / 100,
+                minimumApplied: false,
+                totalAmountService,
+                ...(includeServiceLines ? { serviceLines } : {}),
+            });
+        }
         if (!amounts) {
             throw new HttpBadRequestError(NO_QUOTE_MESSAGE);
         }
 
-        return this.respond({ ...amounts, totalAmountService });
+        return this.respond({
+            ...amounts,
+            totalAmountService,
+            ...(includeServiceLines ? { serviceLines } : {}),
+            ...(params.exemptGuestCount === undefined && params.halfGuestCount === undefined ? {} : {
+                guestNumber: params.guestNumber,
+                payingGuestCount: params.guestNumber - (params.exemptGuestCount ?? 0),
+                halfGuestCount: params.halfGuestCount ?? 0,
+            }),
+        });
     }
 
     private respond(data: ProposalQuote) {

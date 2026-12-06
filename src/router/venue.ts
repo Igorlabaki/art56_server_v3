@@ -20,6 +20,7 @@ import { getLeadTimeReportFactory } from "../use-cases/venue/reports/lead-time/f
 import { getServiceAdherenceReportFactory } from "../use-cases/venue/reports/service-adherence/factory-get-service-adherence-report";
 import { getEventProfileReportFactory } from "../use-cases/venue/reports/event-profile/factory-get-event-profile-report";
 import { getEventOriginReportFactory } from "../use-cases/venue/reports/event-origin/factory-get-event-origin-report";
+import { getVisitStudyReportFactory } from "../use-cases/venue/reports/visit-study/factory-get-visit-study-report";
 import { getAdsReportFactory } from "../use-cases/venue/reports/ads/factory-get-ads-report";
 import { getVenuePresentationFactory } from "../use-cases/venue/get-venue-presentation/factory-get-venue-presentation";
 import { createVenueLinkFactory, getVenueLinkEditorFactory, getVenueLinksFactory, hideVenueLinkFactory, orderVenueLinksFactory, saveVenueLinksFactory, setVenueLinkVisibleFactory } from "../use-cases/venue/venue-links/factory-venue-links";
@@ -210,6 +211,9 @@ venueRoutes.get("/reports/event-profile", ensureAuthenticate, async (req, res) =
 });
 venueRoutes.get("/reports/event-origin", ensureAuthenticate, async (req, res) => {
     await getEventOriginReportFactory().handle(req as unknown as AuthenticatedRequest, res);
+});
+venueRoutes.get("/reports/visits", ensureAuthenticate, async (req, res) => {
+    await getVisitStudyReportFactory().handle(req as unknown as AuthenticatedRequest, res);
 });
 venueRoutes.get("/reports/ads", ensureAuthenticate, async (req, res) => {
     await getAdsReportFactory().handle(req as unknown as AuthenticatedRequest, res);

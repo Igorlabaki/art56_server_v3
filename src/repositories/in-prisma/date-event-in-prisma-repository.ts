@@ -1,6 +1,6 @@
 import { PrismaClient, DateEvent, User } from "@prisma/client";
 import { CreateDateEventDbSchema } from "../../zod/dataEvent/create-date-event-db-schema";
-import { DateEventRepositoryInterface, OccupancyReportRow, OccupancyRowsQuery, ValidateDateParam } from "../interface/data-event-repository-interface";
+import { DateEventRepositoryInterface, OccupancyReportRow, OccupancyRowsQuery, ValidateDateParam, VisitStudyVisitRow, VisitStudyVisitsQuery } from "../interface/data-event-repository-interface";
 import { ListDateEventRequestQuerySchema } from "../../zod/dataEvent/list-date-event-query-schema";
 import { UpdateDateEventDbSchema } from "../../zod/dataEvent/update-date-event-db-schema";
 
@@ -116,6 +116,17 @@ export class PrismaDateEventRepository implements DateEventRepositoryInterface {
         endDate: { gt: range.gte },
       },
       select: { type: true, startDate: true, endDate: true },
+    })
+  }
+
+  async visitStudyVisits({ venueId, range }: VisitStudyVisitsQuery): Promise<VisitStudyVisitRow[]> {
+    return await this.prisma.dateEvent.findMany({
+      where: {
+        venueId,
+        type: "VISIT",
+        startDate: { gte: range.gte, lt: range.lt },
+      },
+      select: { proposalId: true, startDate: true },
     })
   }
 }

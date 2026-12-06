@@ -1,7 +1,7 @@
 import { requiresExplicitProposalPeriod, resolveProposalPeriod } from "../../../functions/proposal-period";
 import { wallClockDateIsoFromDate } from "../../../functions/wall-clock-datetime";
 import { calcCustomTotalAmount } from "../../../functions/calc-custom-total-amount";
-import { adjustVenueUnitPrice, calcProposalAmounts, catalogUnitPrice } from "../../../functions/proposal-amounts";
+import { adjustVenueUnitPrice, calcProposalAmounts, catalogUnitPrice, validateGuestSplit } from "../../../functions/proposal-amounts";
 import { UserRepositoryInterface } from "../../../repositories/interface/user-repository-interface";
 import { UpdateProposalInDbParam } from "../../../zod/proposal/update-proposal-in-db-params-schema";
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error";
@@ -13,7 +13,7 @@ import { GoalRepositoryInterface } from "../../../repositories/interface/goal-re
 import { UpdateProposalPerPersonRequestParams } from "../../../zod/proposal/update-proposal-per-person-params-schema";
 import { calcEventDuration } from "../../../functions/calc-event-duration";
 import { resolveEventCategory } from "../../../functions/event-category";
-import { assertChosenServiceHours, quoteServiceLines, serviceCourtesyMap, serviceHoursMap, sumServiceQuote } from "../../../functions/quote-service-lines";
+import { assertChosenServiceHours, quoteServiceLines, serviceCourtesyMap, serviceHoursMap, storedNegotiatedPrices, sumServiceQuote } from "../../../functions/quote-service-lines";
 import { assertCourtesyAllowed, assertDiscountAllowed, CourtesyAuthorizer, EDIT_PROPOSAL_DENIAL } from "../proposal-quote-authorizer";
 import { applyProposalDiscount, discountPercentValue, NO_DISCOUNT } from "../../../functions/proposal-discount";
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
@@ -38,10 +38,26 @@ class UpdateProposalPerPersonUseCase {
         if (!proposal) {
             throw new HttpResourceNotFoundError("Orcamento")
         }
+        if (proposal.optionSet?.publishedRevision || (proposal.optionSet?.draftOptionCount ?? 0) > 1) {
+            throw new HttpBadRequestError("Use Gerenciar opções para alterar a composição do orçamento.");
+        }
         //
 
-        const { date, startDay, endDay, endHour, startHour, totalAmountInput, serviceIds, serviceHours, serviceCourtesy, guestNumber, venueId, userId, eventCategory, discountPercent, ...fields } = param.data
-        const rest = { ...fields, eventCategory: resolveEventCategory(param.data.type, eventCategory) }
+        const { date, startDay, endDay, endHour, startHour, totalAmountInput, serviceIds, serviceHours, serviceCourtesy, guestNumber, venueId, userId, eventCategory, discountPercent, exemptGuestCount, halfGuestCount, extraHourCourtesyQuantity, extraHourPriceCents, negotiatedServicePrices, ...fields } = param.data
+        const nextExemption = exemptGuestCount ?? proposal.exemptGuestCount ?? 0;
+        const nextHalf = halfGuestCount ?? proposal.halfGuestCount ?? 0;
+        const nextExtraCourtesy = extraHourCourtesyQuantity ?? proposal.extraHourCourtesyQuantity ?? 0;
+        const nextExtraHourPrice = extraHourPriceCents === undefined ? proposal.extraHourPriceCents : extraHourPriceCents;
+        const nextPrices = negotiatedServicePrices ?? storedNegotiatedPrices(proposal.proposalServices)
+            .filter((price) => serviceIds.includes(price.serviceId));
+        const rest = {
+            ...fields,
+            eventCategory: resolveEventCategory(param.data.type, eventCategory),
+            ...(exemptGuestCount !== undefined ? { exemptGuestCount } : {}),
+            ...(halfGuestCount !== undefined ? { halfGuestCount } : {}),
+            ...(extraHourCourtesyQuantity !== undefined ? { extraHourCourtesyQuantity } : {}),
+            ...(extraHourPriceCents !== undefined ? { extraHourPriceCents } : {}),
+        };
         const { startDate, endDate, nights } = resolveProposalPeriod({ date, startDay, endDay, startHour, endHour });
         if (nights !== undefined) {
             if (!this.courtesyAuthorizer) throw new HttpForbiddenError(EDIT_PROPOSAL_DENIAL.message);
@@ -62,6 +78,16 @@ class UpdateProposalPerPersonUseCase {
 
         if (!venue) {
             throw new HttpResourceNotFoundError("Locacao")
+        }
+
+        if (exemptGuestCount !== undefined || nextExemption > 0 || halfGuestCount !== undefined || nextHalf > 0 || extraHourCourtesyQuantity !== undefined || nextExtraCourtesy > 0 || extraHourPriceCents !== undefined || nextExtraHourPrice || negotiatedServicePrices !== undefined || nextPrices.length) {
+            if (!this.courtesyAuthorizer) throw new HttpForbiddenError(EDIT_PROPOSAL_DENIAL.message);
+            await this.courtesyAuthorizer.assert(authUserId ?? undefined, proposal.venueId, EDIT_PROPOSAL_DENIAL,
+                ["EDIT_VENUE_PROPOSALS", "EDIT_VENUE_INFO"]);
+            validateGuestSplit(nextExemption, nextHalf, Number(guestNumber), venue.pricingModel);
+            if (param.data.type === "BARTER" && (nextExemption > 0 || nextHalf > 0 || nextExtraCourtesy > 0 || nextExtraHourPrice || nextPrices.length)) {
+                throw new HttpBadRequestError("Permutas não têm convidados pagantes.");
+            }
         }
 
         const savedAcrossDays = proposal.startDate && proposal.endDate &&
@@ -85,6 +111,7 @@ class UpdateProposalPerPersonUseCase {
             endDate,
             hoursByServiceId,
             courtesyByServiceId,
+            negotiatedPrices: nextPrices,
         })
         const totalAmountService = sumServiceQuote(serviceLines)
         const withLines = (update: UpdateProposalInDbParam): UpdateProposalInDbParam => ({
@@ -156,9 +183,9 @@ class UpdateProposalPerPersonUseCase {
             nights !== undefined || venue.pricingModel === "PER_PERSON" || venue.pricingModel === "PER_PERSON_HOUR"
         );
 
-        if (percent > 0 && !hasCatalogPrice) throw new HttpBadRequestError(NO_QUOTE_MESSAGE);
+        if ((percent > 0 || nextExemption > 0 || nextHalf > 0 || nextExtraCourtesy > 0 || nextExtraHourPrice) && !hasCatalogPrice) throw new HttpBadRequestError(NO_QUOTE_MESSAGE);
 
-        if ((percent > 0 || Number(totalAmountInput) === proposal.totalAmount) && hasCatalogPrice) {
+        if ((percent > 0 || Number(totalAmountInput) === proposal.totalAmount || ((exemptGuestCount !== undefined || halfGuestCount !== undefined || extraHourCourtesyQuantity !== undefined || extraHourPriceCents !== undefined || negotiatedServicePrices !== undefined) && totalAmountInput === "") || nextExtraCourtesy > 0 || nextExtraHourPrice) && hasCatalogPrice) {
 
             const adjusted = await adjustVenueUnitPrice(venue, startDate, {
                 proposalRepository: this.proposalRepository,
@@ -173,6 +200,10 @@ class UpdateProposalPerPersonUseCase {
                 nights,
                 guestNumber: Number(guestNumber),
                 services: totalAmountService || 0,
+                exemptGuestCount: nextExemption,
+                halfGuestCount: nextHalf,
+                extraHourCourtesyQuantity: nextExtraCourtesy,
+                extraHourPriceCents: nextExtraHourPrice,
             });
             if (!amounts) throw Error("Erro ao calcular o orcamento");
 
@@ -182,7 +213,7 @@ class UpdateProposalPerPersonUseCase {
                     endDate,
                     startDate,
                     basePrice: amounts.basePrice,
-                    ...applyProposalDiscount(amounts.totalAmount, percent),
+                    ...applyProposalDiscount(percent || !totalAmountInput || Number(totalAmountInput) === proposal.totalAmount ? amounts.totalAmount : Number(totalAmountInput), percent),
                     extraHoursQty: amounts.extraHoursQty,
                     extraHourPrice: amounts.extraHourPrice,
                     serviceIds,

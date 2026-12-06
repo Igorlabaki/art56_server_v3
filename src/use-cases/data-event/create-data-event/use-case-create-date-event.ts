@@ -1,5 +1,6 @@
 import { formatWallClockDateBr } from "../../../functions/wall-clock-datetime";
 import { transformDate } from "../../../functions/transform-date";
+import { assertProposalOptionClosure } from "../../../functions/assert-proposal-option-closure";
 import { HttpConflictError } from "../../../errors/errors-type/htttp-conflict-error";
 import { HttDateEventAvailableError } from "../../../errors/errors-type/http-date-not-available-error";
 import { HistoryRepositoryInterface } from "../../../repositories/interface/history-repository-interface";
@@ -23,6 +24,9 @@ class CreateDateEventUseCase {
         const { startDate } = transformDate({ date: date, endHour: endHour, startHour: startHour, divisor: "/" })
         const { endDate } = transformDate({ date: date, endHour: endHour, startHour: startHour, divisor: "/" })
 
+        if (proposalId && data.type !== "VISIT") {
+            assertProposalOptionClosure(await this.proposalRepository.getById(proposalId), { venueId, startDate, endDate });
+        }
 
         const isNotAvailable = await this.dateEventRepository.checkAvailability({
             venueId,

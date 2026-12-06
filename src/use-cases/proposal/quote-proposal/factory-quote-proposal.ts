@@ -8,16 +8,17 @@ import { ProposalQuoteAuthorizer } from "../proposal-quote-authorizer";
 import { QuoteProposalUseCase } from "./use-case-quote-proposal";
 import { QuoteProposalController } from "./controller-quote-proposal";
 
-export const quoteProposalFactory = () => {
+export const createQuoteProposalUseCase = () => {
     const authorizer = new ProposalQuoteAuthorizer(
         new PrismaVenueRepository(prismaClient),
         new PrismaUserVenuePermissionRepository(prismaClient),
     );
-    const useCase = new QuoteProposalUseCase(
+    return new QuoteProposalUseCase(
         authorizer,
         new PrismaServiceRepository(prismaClient),
         new PrismaProposalRepository(prismaClient),
         new PrismaGoalRepository(prismaClient),
     );
-    return new QuoteProposalController(useCase);
 };
+
+export const quoteProposalFactory = () => new QuoteProposalController(createQuoteProposalUseCase());

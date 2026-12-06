@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { recalculatePublicProposalBodySchema } from "../../../zod/proposal/recalculate-public-proposal-schema";
 import { proposalRoutes } from "../../../router/proposal";
 import { RecalculatePublicProposalController } from "./controller-recalculate-public-proposal";
 
@@ -29,6 +30,16 @@ function responseDouble() {
 }
 
 describe("RecalculatePublicProposalController", () => {
+    it("descarta meia enviada no corpo público", () => {
+        const parsed = recalculatePublicProposalBodySchema.parse({
+            date: "2026-11-20",
+            guestNumber: 29,
+            hours: 8,
+            halfGuestCount: 9,
+        });
+        expect(parsed).not.toHaveProperty("halfGuestCount");
+    });
+
     it("responde 200 so com data, convidados e valores", async () => {
         const execute = vi.fn(async () => ({
             success: true,

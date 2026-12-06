@@ -444,6 +444,43 @@ describe("desconto na criacao por pessoa", () => {
         expect(stored()).toMatchObject({ discountPercent: 10, discountAmount: 580, totalAmount: 5220 });
     });
 
+    it("total manual vence a meia e grava a quantidade", async () => {
+        const { useCase, stored } = buildDiscount();
+        await useCase.execute({
+            ...event,
+            guestNumber: "80",
+            exemptGuestCount: 70,
+            halfGuestCount: 4,
+            totalAmountInput: "5000",
+        } as never, OWNER_ID);
+        expect(stored()).toMatchObject({ totalAmount: 5000, halfGuestCount: 4, discountPercent: 0 });
+    });
+
+    it("sem total digitado a meia entra na locação gravada", async () => {
+        const { useCase, stored } = buildDiscount();
+        await useCase.execute({
+            ...event,
+            guestNumber: "80",
+            exemptGuestCount: 70,
+            halfGuestCount: 4,
+            totalAmountInput: "0",
+        } as never, OWNER_ID);
+        expect(stored()).toMatchObject({ basePrice: 800, totalAmount: 1600, halfGuestCount: 4 });
+    });
+
+    it("desconto percentual continua depois da meia", async () => {
+        const { useCase, stored } = buildDiscount();
+        await useCase.execute({
+            ...event,
+            guestNumber: "80",
+            exemptGuestCount: 70,
+            halfGuestCount: 4,
+            discountPercent: 10,
+            totalAmountInput: "0",
+        } as never, OWNER_ID);
+        expect(stored()).toMatchObject({ discountPercent: 10, discountAmount: 160, totalAmount: 1440 });
+    });
+
     it("sem desconto grava 0 e o subtotal", async () => {
         const { useCase, assert, stored } = buildDiscount();
         await useCase.execute(event as never);

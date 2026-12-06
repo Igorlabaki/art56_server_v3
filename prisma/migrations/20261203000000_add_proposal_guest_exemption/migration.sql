@@ -1,0 +1,1 @@
+ALTER TABLE `proposal` ADD COLUMN `exemptGuestCount` INTEGER NOT NULL DEFAULT 0;
