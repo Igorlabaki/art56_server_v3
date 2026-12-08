@@ -40,6 +40,8 @@ export function proposalNotificationWindows(now: Date) {
 
 export function notificationSummaryWheres(query: NotificationListDbQuery, now: Date) {
   const base = notificationListWhere(query);
+  const since1 = new Date(now.getTime() - DAY_MS);
+  const since2 = new Date(now.getTime() - 2 * DAY_MS);
   const since7 = new Date(now.getTime() - 7 * DAY_MS);
   const since14 = new Date(now.getTime() - 14 * DAY_MS);
   const since30 = new Date(now.getTime() - 30 * DAY_MS);
@@ -47,10 +49,12 @@ export function notificationSummaryWheres(query: NotificationListDbQuery, now: D
   const { todayStart, todayEnd, yesterdayStart } = proposalNotificationWindows(now);
   return {
     unread: intersectWhere(base, { isRead: false }),
+    last1Day: { ...base, createdAt: { gte: since1 } },
     last7Days: { ...base, createdAt: { gte: since7 } },
     last30Days: { ...base, createdAt: { gte: since30 } },
     proposalsToday: intersectWhere({ ...base, createdAt: { gte: todayStart, lt: todayEnd } }, { type: "PROPOSAL" }),
     previous: {
+      last1Day: { ...base, createdAt: { gte: since2, lt: since1 } },
       last7Days: { ...base, createdAt: { gte: since14, lt: since7 } },
       last30Days: { ...base, createdAt: { gte: since60, lt: since30 } },
       proposalsToday: intersectWhere({ ...base, createdAt: { gte: yesterdayStart, lt: todayStart } }, { type: "PROPOSAL" }),
@@ -124,21 +128,24 @@ export class PrismaNotificationRepository implements NotificationRepositoryInter
     const wheres = notificationSummaryWheres(query, query.now ?? new Date());
     const countOrZero = (where: Prisma.NotificationWhereInput | null) =>
       where ? this.prisma.notification.count({ where }) : Promise.resolve(0);
-    const [unread, last7Days, last30Days, proposalsToday, previous7Days, previous30Days, previousProposalsToday] = await Promise.all([
+    const [unread, last1Day, last7Days, last30Days, proposalsToday, previous1Day, previous7Days, previous30Days, previousProposalsToday] = await Promise.all([
       countOrZero(wheres.unread),
+      countOrZero(wheres.last1Day),
       countOrZero(wheres.last7Days),
       countOrZero(wheres.last30Days),
       countOrZero(wheres.proposalsToday),
+      countOrZero(wheres.previous.last1Day),
       countOrZero(wheres.previous.last7Days),
       countOrZero(wheres.previous.last30Days),
       countOrZero(wheres.previous.proposalsToday),
     ]);
     return {
       unread,
+      last1Day,
       last7Days,
       last30Days,
       proposalsToday,
-      previous: { last7Days: previous7Days, last30Days: previous30Days, proposalsToday: previousProposalsToday },
+      previous: { last1Day: previous1Day, last7Days: previous7Days, last30Days: previous30Days, proposalsToday: previousProposalsToday },
     };
   }
 

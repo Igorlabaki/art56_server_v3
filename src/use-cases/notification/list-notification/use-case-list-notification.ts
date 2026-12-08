@@ -27,6 +27,7 @@ function withChange({ previous, ...counts }: NotificationListSummaryCounts): Not
   return {
     ...counts,
     change: {
+      last1Day: periodChange(counts.last1Day, previous.last1Day),
       last7Days: periodChange(counts.last7Days, previous.last7Days),
       last30Days: periodChange(counts.last30Days, previous.last30Days),
       proposalsToday: periodChange(counts.proposalsToday, previous.proposalsToday),

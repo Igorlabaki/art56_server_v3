@@ -34,10 +34,15 @@ describe("RecalculatePublicProposalController", () => {
         const parsed = recalculatePublicProposalBodySchema.parse({
             date: "2026-11-20",
             guestNumber: 29,
-            hours: 8,
+            startHour: "14:00",
+            endHour: "22:00",
             halfGuestCount: 9,
+            discountPercent: 10,
+            hours: 8,
         });
         expect(parsed).not.toHaveProperty("halfGuestCount");
+        expect(parsed).not.toHaveProperty("discountPercent");
+        expect(parsed).not.toHaveProperty("hours");
     });
 
     it("responde 200 so com data, convidados e valores", async () => {
@@ -68,7 +73,7 @@ describe("RecalculatePublicProposalController", () => {
 
         await subject.handle({
             params: { proposalId: "proposal-1" },
-            body: { date: "2026-11-20", guestNumber: 29, hours: 8 },
+            body: { date: "2026-11-20", guestNumber: 29, startHour: "14:00", endHour: "22:00" },
         } as never, resp as never);
 
         expect(resp.statusCode).toBe(200);
@@ -90,7 +95,21 @@ describe("RecalculatePublicProposalController", () => {
 
         await subject.handle({
             params: { proposalId: "proposal-1" },
-            body: { date: "20/11/2026", guestNumber: 0, hours: 0 },
+            body: { date: "20/11/2026", guestNumber: 0, startHour: "14:15", endHour: "18:00" },
+        } as never, resp as never);
+
+        expect(resp.statusCode).toBe(400);
+        expect(execute).not.toHaveBeenCalled();
+    });
+
+    it("corpo antigo so com hours nao chama o use case", async () => {
+        const execute = vi.fn();
+        const subject = new RecalculatePublicProposalController({ execute } as never);
+        const resp = responseDouble();
+
+        await subject.handle({
+            params: { proposalId: "proposal-1" },
+            body: { date: "2026-11-20", guestNumber: 29, hours: 8 },
         } as never, resp as never);
 
         expect(resp.statusCode).toBe(400);

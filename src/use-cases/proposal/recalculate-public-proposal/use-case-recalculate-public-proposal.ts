@@ -11,7 +11,8 @@ import {
     VenueForAmounts,
 } from "../../../functions/proposal-amounts";
 import { applyProposalDiscount, discountRemovedSuffix } from "../../../functions/proposal-discount";
-import { quoteServiceLines, storedNegotiatedPrices, storedServiceAddOns, storedServiceAttendance, sumServiceQuote } from "../../../functions/quote-service-lines";
+import { calcEventDuration } from "../../../functions/calc-event-duration";
+import { quoteServiceLines, serviceHoursOverEventMessage, storedNegotiatedPrices, storedServiceAddOns, storedServiceAttendance, sumServiceQuote } from "../../../functions/quote-service-lines";
 import { transformDate } from "../../../functions/transform-date";
 import {
     formatWallClockTime,
@@ -25,21 +26,25 @@ import { VenueRepositoryInterface } from "../../../repositories/interface/venue-
 
 const CONFIRMED_MESSAGE = "Este orçamento já foi confirmado e não pode ser recalculado.";
 const MULTI_DAY_MESSAGE = "Este orçamento tem mais de um dia. Para mudar o período, fale com a equipe.";
-const SAME_DAY_HOURS_MESSAGE = "A quantidade de horas precisa terminar no mesmo dia.";
+const END_AFTER_START_MESSAGE = "O horário de fim deve ser posterior ao horário de início.";
+const EMPTY_WINDOW_MESSAGE = "O horário da casa não forma uma faixa no mesmo dia. Para mudar o horário, fale com a equipe.";
 const NO_PRICE_MESSAGE = "Este espaço não permite recalcular o orçamento por aqui. Fale com a equipe.";
-const HISTORY_ACTION = "Cliente atualizou data, convidados e horas pelo link";
+const HISTORY_ACTION = "Cliente atualizou data, horário e convidados pelo link";
 
 type RecalculatePublicProposalParams = {
     proposalId: string;
     date: string;
     guestNumber: number;
-    hours: number;
+    startHour: string;
+    endHour: string;
     preview?: true;
     reviewKey?: string;
 };
 
 type VenueForRecalc = VenueForAmounts & {
     maxGuest: number | null;
+    openingHour?: string | null;
+    closingHour?: string | null;
 };
 
 class RecalculatePublicProposalUseCase {
@@ -65,11 +70,7 @@ class RecalculatePublicProposalUseCase {
             throw new HttpBadRequestError("Peça ao espaço um ajuste nas opções publicadas.");
         }
 
-        const hourly = proposal.rentalPricing && typeof proposal.rentalPricing === "object" &&
-            !Array.isArray(proposal.rentalPricing) && proposal.rentalPricing.unit === "PER_HOUR";
-        const originalEndDay = wallClockDateIsoFromDate(proposal.endDate);
-        if (wallClockDateIsoFromDate(proposal.startDate) !== originalEndDay &&
-            !(hourly && formatWallClockTime(proposal.endDate) === "00:00" && +proposal.endDate - +proposal.startDate <= 86_400_000)) {
+        if (wallClockDateIsoFromDate(proposal.startDate) !== wallClockDateIsoFromDate(proposal.endDate)) {
             throw new HttpBadRequestError(MULTI_DAY_MESSAGE);
         }
 
@@ -83,16 +84,16 @@ class RecalculatePublicProposalUseCase {
             throw new HttpBadRequestError(`A capacidade do espaço é de até ${venue.maxGuest} pessoas.`);
         }
 
-        const startHour = formatWallClockTime(proposal.startDate);
-        const endHour = hourly ? startHour : endHourOnTheSameDay(startHour, params.hours);
+        const storedStart = formatWallClockTime(proposal.startDate);
+        const storedEnd = formatWallClockTime(proposal.endDate);
+        assertChosenClocks(params.startHour, params.endHour, storedStart, storedEnd, venue.openingHour, venue.closingHour);
         const dates = transformDate({
             date: params.date,
-            startHour,
-            endHour,
+            startHour: params.startHour,
+            endHour: params.endHour,
         });
         const startDate = dates.startDate;
-        const minutes = Math.round(params.hours * 60);
-        const endDate = hourly ? new Date(+startDate + minutes * 60_000) : dates.endDate;
+        const endDate = dates.endDate;
         const rental = await resolveRental(venue, proposal.type, { startDate, endDate }, proposal.rentalCategoryId);
 
         const storedServices = proposalServices(proposal as { proposalServices?: StoredService[] });
@@ -106,6 +107,10 @@ class RecalculatePublicProposalUseCase {
             if (typeof item.courtesyQuantity === "number" && item.courtesyQuantity > 0) {
                 courtesyByServiceId[item.serviceId] = item.courtesyQuantity;
             }
+        }
+        const eventHours = calcEventDuration(startDate, endDate);
+        for (const quantity of Object.values(hoursByServiceId)) {
+            if (quantity > eventHours) throw new HttpBadRequestError(serviceHoursOverEventMessage(eventHours));
         }
         const serviceLines = quoteServiceLines({
             venueId: venue.id,
@@ -147,6 +152,7 @@ class RecalculatePublicProposalUseCase {
         const unchanged =
             wallClockDateIsoFromDate(startDate) === wallClockDateIsoFromDate(proposal.startDate) &&
             params.guestNumber === proposal.guestNumber &&
+            +startDate === +proposal.startDate &&
             +endDate === +proposal.endDate;
         const discount = applyProposalDiscount(amounts.totalAmount, unchanged ? storedPercent : 0);
         const rentalData = rentalWrite(rental, { ...guestSplit, guestNumber: params.guestNumber }, amounts.basePrice, categoryAmounts?.rentalPricing);
@@ -273,17 +279,65 @@ function clampStoredGuestSplit(exempt: number, half: number, guests: number, sup
     return { halfGuestCount, exemptGuestCount: Math.min(exempt, guests - halfGuestCount) };
 }
 
-function endHourOnTheSameDay(startHour: string, hours: number): string {
-    const [hourText, minuteText] = startHour.split(":");
-    const hour = Number(hourText);
-    const minute = Number(minuteText);
-    const endHour = hour + hours;
+function clockMinutes(value: string): number | null {
+    const match = /^(\d{2}):(\d{2})$/.exec(value.trim());
+    if (!match) return null;
+    const hour = Number(match[1]);
+    const minute = Number(match[2]);
+    if (hour > 23 || (minute !== 0 && minute !== 30)) return null;
+    return hour * 60 + minute;
+}
 
-    if (!Number.isInteger(hour) || !Number.isInteger(minute) || !Number.isInteger(hours) || endHour > 23) {
-        throw new HttpBadRequestError(SAME_DAY_HOURS_MESSAGE);
+function hasSlot(openMin: number, closeMin: number) {
+    for (let minute = 0; minute <= 23 * 60 + 30; minute += 30) {
+        if (minute >= openMin && minute <= closeMin) return true;
     }
+    return false;
+}
 
-    return `${String(endHour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+function clockAllowed(time: string, opening?: string | null, closing?: string | null) {
+    const minutes = clockMinutes(time);
+    if (minutes == null) return false;
+    const openText = opening?.trim() ?? "";
+    const closeText = closing?.trim() ?? "";
+    if (!openText && !closeText) return true;
+    const openMin = openText ? clockMinutes(openText) : 0;
+    const closeMin = closeText ? clockMinutes(closeText) : 24 * 60;
+    if (openMin == null || closeMin == null || (openText && closeText && !hasSlot(openMin, closeMin))) return false;
+    return minutes >= openMin && minutes <= closeMin;
+}
+
+function windowMessage(opening?: string | null, closing?: string | null) {
+    const openText = opening?.trim() ?? "";
+    const closeText = closing?.trim() ?? "";
+    const openMin = openText ? clockMinutes(openText) : null;
+    const closeMin = closeText ? clockMinutes(closeText) : null;
+    if (openText && closeText && (openMin == null || closeMin == null || !hasSlot(openMin, closeMin))) {
+        return EMPTY_WINDOW_MESSAGE;
+    }
+    if (openText && closeText) return `O horário precisa ficar entre ${openText} e ${closeText}.`;
+    if (openText) return `O horário precisa ser a partir das ${openText}.`;
+    if (closeText) return `O horário precisa ser até ${closeText}.`;
+    return EMPTY_WINDOW_MESSAGE;
+}
+
+function assertChosenClocks(
+    startHour: string,
+    endHour: string,
+    storedStart: string,
+    storedEnd: string,
+    opening?: string | null,
+    closing?: string | null,
+) {
+    const start = clockMinutes(startHour);
+    const end = clockMinutes(endHour);
+    if (start == null || end == null || end <= start) {
+        throw new HttpBadRequestError(END_AFTER_START_MESSAGE);
+    }
+    if (startHour === storedStart && endHour === storedEnd) return;
+    if (!clockAllowed(startHour, opening, closing) || !clockAllowed(endHour, opening, closing)) {
+        throw new HttpBadRequestError(windowMessage(opening, closing));
+    }
 }
 
 type StoredService = {

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
 import { RecalculatePublicProposalUseCase } from "./use-case-recalculate-public-proposal";
 
-const HISTORY_ACTION = "Cliente atualizou data, convidados e horas pelo link";
+const HISTORY_ACTION = "Cliente atualizou data, horário e convidados pelo link";
 
 describe("RecalculatePublicProposalUseCase", () => {
     const proposalRepository = {
@@ -55,33 +55,34 @@ describe("RecalculatePublicProposalUseCase", () => {
         });
     });
 
-    function run(partial: { date?: string; guestNumber?: number; hours?: number } = {}) {
+    function run(partial: { date?: string; guestNumber?: number; startHour?: string; endHour?: string } = {}) {
         return useCase.execute({
             proposalId: "proposal-1",
             date: "2026-11-20",
             guestNumber: 29,
-            hours: 8,
+            startHour: "14:00",
+            endHour: "22:00",
             ...partial,
         });
     }
 
     it("usa a meia gravada e reduz a meia antes dos isentos", async () => {
         proposalRepository.getById.mockResolvedValue({ ...sameDay, exemptGuestCount: 70, halfGuestCount: 4 });
-        const kept = await run({ guestNumber: 80, hours: 6 });
+        const kept = await run({ guestNumber: 80, endHour: "20:00" });
         expect(kept.data.basePrice).toBe(1440);
         expect(proposalRepository.update).toHaveBeenLastCalledWith(expect.objectContaining({
             data: expect.objectContaining({ guestNumber: 80, exemptGuestCount: 70, halfGuestCount: 4 }),
         }));
 
         proposalRepository.getById.mockResolvedValue({ ...sameDay, exemptGuestCount: 70, halfGuestCount: 20 });
-        await run({ guestNumber: 60, hours: 6 });
+        await run({ guestNumber: 60, endHour: "20:00" });
         expect(proposalRepository.update).toHaveBeenLastCalledWith(expect.objectContaining({
             data: expect.objectContaining({ guestNumber: 60, exemptGuestCount: 40, halfGuestCount: 20, basePrice: 1800 }),
         }));
     });
 
     it("recalcula por pessoa, lanca hora extra so acima da duracao padrao e soma o servico", async () => {
-        const withinStandard = await run({ hours: 6 });
+        const withinStandard = await run({ endHour: "20:00" });
         expect(withinStandard.data).toMatchObject({
             guestNumber: 29,
             basePrice: 5220,
@@ -90,7 +91,7 @@ describe("RecalculatePublicProposalUseCase", () => {
             totalAmount: 5520,
         });
 
-        const withExtra = await run({ hours: 8 });
+        const withExtra = await run({ endHour: "22:00" });
         expect(withExtra.data).toMatchObject({
             basePrice: 5220,
             extraHoursQty: 2,
@@ -152,7 +153,7 @@ describe("RecalculatePublicProposalUseCase", () => {
             pricingType: "FIXED",
         }]);
 
-        const response = await run({ guestNumber: 2, hours: 8 });
+        const response = await run({ guestNumber: 2, endHour: "22:00" });
 
         expect(response.data).toMatchObject({
             basePrice: 5000,
@@ -175,7 +176,7 @@ describe("RecalculatePublicProposalUseCase", () => {
         proposalRepository.getById.mockResolvedValue({ ...sameDay, proposalServices: [] });
         serviceRepository.listForQuote.mockResolvedValue([]);
 
-        const response = await run({ guestNumber: 4, hours: 8 });
+        const response = await run({ guestNumber: 4, endHour: "22:00" });
 
         expect(response.data).toMatchObject({
             basePrice: 320,
@@ -199,7 +200,7 @@ describe("RecalculatePublicProposalUseCase", () => {
         proposalRepository.getById.mockResolvedValue({ ...sameDay, proposalServices: [] });
         serviceRepository.listForQuote.mockResolvedValue([]);
 
-        const response = await run({ guestNumber: 40, hours: 5 });
+        const response = await run({ guestNumber: 40, endHour: "19:00" });
 
         expect(response.data).toMatchObject({
             guestNumber: 40,
@@ -211,12 +212,13 @@ describe("RecalculatePublicProposalUseCase", () => {
     });
 
     it("recusa sem gravar quando o orcamento nao pode ser recalculado", async () => {
-        const cases: Array<{ proposal?: Record<string, unknown>; venue?: Record<string, unknown>; hours?: number; guestNumber?: number }> = [
+        const cases: Array<{ proposal?: Record<string, unknown>; venue?: Record<string, unknown>; startHour?: string; endHour?: string; guestNumber?: number }> = [
             { proposal: { approved: true } },
             { proposal: { paid: true } },
             { guestNumber: 81 },
             { proposal: { endDate: new Date("2026-11-21T12:00:00.000Z") } },
-            { hours: 12 },
+            { proposal: { endDate: new Date("2026-11-21T00:00:00.000Z"), rentalPricing: { unit: "PER_HOUR" } } },
+            { startHour: "19:00", endHour: "18:00" },
             { proposal: { type: "BARTER" } },
             { venue: { pricingModel: "TIERED", pricePerPerson: null } },
         ];
@@ -237,7 +239,8 @@ describe("RecalculatePublicProposalUseCase", () => {
             }
 
             await expect(run({
-                hours: item.hours ?? 8,
+                ...(item.startHour ? { startHour: item.startHour } : {}),
+                endHour: item.endHour ?? "22:00",
                 guestNumber: item.guestNumber ?? 29,
             })).rejects.toBeInstanceOf(HttpBadRequestError);
             expect(proposalRepository.update).not.toHaveBeenCalled();
@@ -259,7 +262,7 @@ describe("RecalculatePublicProposalUseCase", () => {
             { id: "svc-sem-qtd", venueId: "venue-1", price: 20, pricingType: "PER_HOUR" },
         ]);
 
-        await run({ hours: 8, guestNumber: 12 });
+        await run({ endHour: "22:00", guestNumber: 12 });
 
         const written = proposalRepository.update.mock.calls.at(-1)?.[0].data;
         expect(written.serviceLines).toEqual([
@@ -302,6 +305,87 @@ describe("RecalculatePublicProposalUseCase", () => {
         });
     });
 
+    it("recusa 23:00 quando a casa fecha as 22:00 e grava 19:00-22:00", async () => {
+        venueRepository.getById.mockResolvedValue({
+            id: "venue-1",
+            maxGuest: 80,
+            pricingModel: "PER_PERSON",
+            pricePerPerson: 180,
+            standardEventDuration: 6,
+            minimumPrice: null,
+            seasonalFee: [],
+            openingHour: "10:00",
+            closingHour: "22:00",
+        });
+
+        await expect(run({ startHour: "19:00", endHour: "23:00" })).rejects.toThrow(
+            "O horário precisa ficar entre 10:00 e 22:00.",
+        );
+        expect(proposalRepository.update).not.toHaveBeenCalled();
+
+        const saved = await run({ startHour: "19:00", endHour: "22:00" });
+        expect(saved.data.startDate).toEqual(new Date("2026-11-20T19:00:00.000Z"));
+        expect(saved.data.endDate).toEqual(new Date("2026-11-20T22:00:00.000Z"));
+        expect(saved.data.totalAmount).toBe(5520);
+    });
+
+    it("reenvia o par gravado fora da faixa e muda o dia", async () => {
+        proposalRepository.getById.mockResolvedValue({
+            ...sameDay,
+            startDate: new Date("2026-11-20T08:00:00.000Z"),
+            endDate: new Date("2026-11-20T09:00:00.000Z"),
+        });
+        venueRepository.getById.mockResolvedValue({
+            id: "venue-1",
+            maxGuest: 80,
+            pricingModel: "PER_PERSON",
+            pricePerPerson: 180,
+            standardEventDuration: 6,
+            minimumPrice: null,
+            seasonalFee: [],
+            openingHour: "10:00",
+            closingHour: "22:00",
+        });
+
+        const saved = await run({ date: "2026-11-21", startHour: "08:00", endHour: "09:00" });
+        expect(saved.data.startDate).toEqual(new Date("2026-11-21T08:00:00.000Z"));
+        expect(saved.data.endDate).toEqual(new Date("2026-11-21T09:00:00.000Z"));
+    });
+
+    it("fechamento anterior a abertura recusa horario novo", async () => {
+        venueRepository.getById.mockResolvedValue({
+            id: "venue-1",
+            maxGuest: 80,
+            pricingModel: "PER_PERSON",
+            pricePerPerson: 180,
+            standardEventDuration: 6,
+            minimumPrice: null,
+            seasonalFee: [],
+            openingHour: "18:00",
+            closingHour: "02:00",
+        });
+
+        await expect(run({ startHour: "19:00", endHour: "23:00" })).rejects.toThrow(
+            "O horário da casa não forma uma faixa no mesmo dia. Para mudar o horário, fale com a equipe.",
+        );
+        expect(proposalRepository.update).not.toHaveBeenCalled();
+    });
+
+    it("servico por hora acima da duracao nova nao grava nem altera a quantidade", async () => {
+        proposalRepository.getById.mockResolvedValue({
+            ...sameDay,
+            proposalServices: [{ serviceId: "svc-hora", pricingType: "PER_HOUR", quantity: 5 }],
+        });
+        serviceRepository.listForQuote.mockResolvedValue([
+            { id: "svc-hora", venueId: "venue-1", price: 50, pricingType: "PER_HOUR" },
+        ]);
+
+        await expect(run({ endHour: "18:00" })).rejects.toThrow(
+            "O serviço não pode ter mais horas do que o evento (4 horas).",
+        );
+        expect(proposalRepository.update).not.toHaveBeenCalled();
+    });
+
     describe("desconto", () => {
         const discounted = { ...sameDay, guestNumber: 29, totalAmount: 4968, discountPercent: 10, discountAmount: 552 };
 
@@ -309,8 +393,8 @@ describe("RecalculatePublicProposalUseCase", () => {
             proposalRepository.getById.mockResolvedValue(discounted);
         });
 
-        it("mesma data, convidados e horas aplica 10% sobre o subtotal recalculado", async () => {
-            const response = await run({ guestNumber: 29, hours: 6 });
+        it("mesma data, convidados e horario aplica 10% sobre o subtotal recalculado", async () => {
+            const response = await run({ guestNumber: 29, endHour: "20:00" });
             const written = proposalRepository.update.mock.calls.at(-1)?.[0].data;
             expect(written).toMatchObject({ totalAmount: 4968, discountPercent: 10, discountAmount: 552 });
             expect(response.data).toMatchObject({ totalAmount: 4968, discountPercent: 10, discountAmount: 552 });
@@ -318,9 +402,9 @@ describe("RecalculatePublicProposalUseCase", () => {
         });
 
         it.each([
-            ["convidados", { guestNumber: 30, hours: 6 }, 5700],
-            ["horas", { guestNumber: 29, hours: 8 }, 7260],
-            ["data", { guestNumber: 29, hours: 6, date: "2026-11-21" }, 5520],
+            ["convidados", { guestNumber: 30, endHour: "20:00" }, 5700],
+            ["horario", { guestNumber: 29, startHour: "15:00", endHour: "21:00" }, 5520],
+            ["data", { guestNumber: 29, endHour: "20:00", date: "2026-11-21" }, 5520],
         ])("%s novos gravam o subtotal e desconto 0", async (_label, partial, subtotal) => {
             const response = await run(partial);
             const written = proposalRepository.update.mock.calls.at(-1)?.[0].data;

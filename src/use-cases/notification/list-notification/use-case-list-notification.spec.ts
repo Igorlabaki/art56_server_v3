@@ -67,10 +67,12 @@ function harness(rows: Row[]) {
           : all.filter((item) => item.type === NotificationType.PROPOSAL && item.createdAt >= start && item.createdAt < end).length;
       return {
         unread: unreadBlocked ? 0 : all.filter((item) => !item.isRead).length,
+        last1Day: all.filter((item) => inWindow(item, 1)).length,
         last7Days: all.filter((item) => inWindow(item, 7)).length,
         last30Days: all.filter((item) => inWindow(item, 30)).length,
         proposalsToday: proposalsBetween(todayStart, todayEnd),
         previous: {
+          last1Day: all.filter((item) => inWindow(item, 2, 1)).length,
           last7Days: all.filter((item) => inWindow(item, 14, 7)).length,
           last30Days: all.filter((item) => inWindow(item, 60, 30)).length,
           proposalsToday: proposalsBetween(yesterdayStart, todayStart),
@@ -139,6 +141,7 @@ describe("listar notificacoes", () => {
   it("janelas de 7 e 30 dias seguem rolantes e orcamentos de hoje usam o dia civil de Sao Paulo", async () => {
     const now = new Date("2026-12-08T02:30:00.000Z");
     const wheres = notificationSummaryWheres({ venueId: "venue-1" }, now);
+    expect(wheres.last1Day.createdAt).toEqual({ gte: new Date(now.getTime() - DAY_MS) });
     expect(wheres.last7Days.createdAt).toEqual({ gte: new Date(now.getTime() - 7 * DAY_MS) });
     expect(wheres.last30Days.createdAt).toEqual({ gte: new Date(now.getTime() - 30 * DAY_MS) });
     expect(wheres.proposalsToday).toMatchObject({
@@ -157,6 +160,7 @@ describe("listar notificacoes", () => {
     const now = new Date("2026-12-08T02:30:00.000Z");
     const ago = (days: number) => new Date(now.getTime() - days * DAY_MS);
     const { previous } = notificationSummaryWheres({ venueId: "venue-1" }, now);
+    expect(previous.last1Day.createdAt).toEqual({ gte: ago(2), lt: ago(1) });
     expect(previous.last7Days.createdAt).toEqual({ gte: ago(14), lt: ago(7) });
     expect(previous.last30Days.createdAt).toEqual({ gte: ago(60), lt: ago(30) });
     expect(previous.proposalsToday).toMatchObject({
@@ -168,7 +172,7 @@ describe("listar notificacoes", () => {
   it("janelas anteriores carregam busca, tipo e leitura; tipo fora de orcamento zera orcamentos anteriores", () => {
     const now = new Date("2026-11-05T12:00:00.000Z");
     const filtered = notificationSummaryWheres({ venueId: "venue-1", q: "ana", type: "PROPOSAL", isRead: false }, now).previous;
-    for (const where of [filtered.last7Days, filtered.last30Days, filtered.proposalsToday]) {
+    for (const where of [filtered.last1Day, filtered.last7Days, filtered.last30Days, filtered.proposalsToday]) {
       expect(where).toMatchObject({ venueId: "venue-1", content: { contains: "ana" }, type: "PROPOSAL", isRead: false });
     }
     expect(notificationSummaryWheres({ venueId: "venue-1", type: "VISIT" }, now).previous.proposalsToday).toBeNull();
@@ -185,8 +189,13 @@ describe("listar notificacoes", () => {
     ]);
     const response = await useCase.execute({ venueId: "venue-1", page: 1, summary: true });
 
-    expect(response.data.summary).toMatchObject({ last7Days: 3, last30Days: 5, proposalsToday: 0 });
-    expect(response.data.summary?.change).toEqual({ last7Days: 50, last30Days: 0, proposalsToday: -100 });
+    const inLast1 = yesterday.getTime() >= now.getTime() - DAY_MS;
+    const inPrev1 = yesterday.getTime() >= now.getTime() - 2 * DAY_MS && yesterday.getTime() < now.getTime() - DAY_MS;
+    const last1Days = inLast1 ? 3 : 0;
+    const previous1 = inPrev1 ? 3 : 0;
+    const last1Change = previous1 === 0 ? null : Math.round(((last1Days - previous1) / previous1) * 100);
+    expect(response.data.summary).toMatchObject({ last1Day: last1Days, last7Days: 3, last30Days: 5, proposalsToday: 0 });
+    expect(response.data.summary?.change).toEqual({ last1Day: last1Change, last7Days: 50, last30Days: 0, proposalsToday: -100 });
     expect(response.data.summary).not.toHaveProperty("previous");
   });
 
@@ -262,6 +271,7 @@ describe("listar notificacoes", () => {
     const model = schema.slice(schema.indexOf("model Notification {"), schema.indexOf("model DateEvent {"));
     expect(model.match(/@@index\(/g)).toHaveLength(3);
     expect(model).toContain("@@index([venueId])");
+    expect(model).not.toContain("last1Day");
     expect(model).not.toContain("last7Days");
     expect(model).not.toContain("newProposals");
     expect(model).not.toContain("proposalsToday");
