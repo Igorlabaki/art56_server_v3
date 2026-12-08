@@ -3,6 +3,7 @@ import { NotificationListDbQuery, NotificationListSummaryCounts, NotificationRep
 import { CreateNotificationRequestParams } from "../../zod/notification/create-notification-params-schema";
 import { DeleteNotificationRequestParamSchema } from "../../zod/notification/delete-notification-param-schema";
 import { GetByidNotificationRequestParamSchema } from "../../zod/notification/get-by-id-notification-param-schema";
+import { localDateParts, shiftCivilDay, zonedMidnight } from "../../functions/local-date";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -24,21 +25,35 @@ function intersectWhere(
   return { ...base, ...extra };
 }
 
+/** Dia civil corrente e o anterior em America/Sao_Paulo, cada um [00:00, 00:00 do dia seguinte). */
+export function proposalNotificationWindows(now: Date) {
+  const { year, month, day } = localDateParts(now);
+  const todayStart = zonedMidnight(year, month, day);
+  const next = shiftCivilDay(year, month, day, 1);
+  const prev = shiftCivilDay(year, month, day, -1);
+  return {
+    todayStart,
+    todayEnd: zonedMidnight(next.year, next.month, next.day),
+    yesterdayStart: zonedMidnight(prev.year, prev.month, prev.day),
+  };
+}
+
 export function notificationSummaryWheres(query: NotificationListDbQuery, now: Date) {
   const base = notificationListWhere(query);
   const since7 = new Date(now.getTime() - 7 * DAY_MS);
   const since14 = new Date(now.getTime() - 14 * DAY_MS);
   const since30 = new Date(now.getTime() - 30 * DAY_MS);
   const since60 = new Date(now.getTime() - 60 * DAY_MS);
+  const { todayStart, todayEnd, yesterdayStart } = proposalNotificationWindows(now);
   return {
     unread: intersectWhere(base, { isRead: false }),
     last7Days: { ...base, createdAt: { gte: since7 } },
     last30Days: { ...base, createdAt: { gte: since30 } },
-    newProposals: intersectWhere({ ...base, createdAt: { gte: since30 } }, { type: "PROPOSAL" }),
+    proposalsToday: intersectWhere({ ...base, createdAt: { gte: todayStart, lt: todayEnd } }, { type: "PROPOSAL" }),
     previous: {
       last7Days: { ...base, createdAt: { gte: since14, lt: since7 } },
       last30Days: { ...base, createdAt: { gte: since60, lt: since30 } },
-      newProposals: intersectWhere({ ...base, createdAt: { gte: since60, lt: since30 } }, { type: "PROPOSAL" }),
+      proposalsToday: intersectWhere({ ...base, createdAt: { gte: yesterdayStart, lt: todayStart } }, { type: "PROPOSAL" }),
     },
   };
 }
@@ -109,21 +124,21 @@ export class PrismaNotificationRepository implements NotificationRepositoryInter
     const wheres = notificationSummaryWheres(query, query.now ?? new Date());
     const countOrZero = (where: Prisma.NotificationWhereInput | null) =>
       where ? this.prisma.notification.count({ where }) : Promise.resolve(0);
-    const [unread, last7Days, last30Days, newProposals, previous7Days, previous30Days, previousProposals] = await Promise.all([
+    const [unread, last7Days, last30Days, proposalsToday, previous7Days, previous30Days, previousProposalsToday] = await Promise.all([
       countOrZero(wheres.unread),
       countOrZero(wheres.last7Days),
       countOrZero(wheres.last30Days),
-      countOrZero(wheres.newProposals),
+      countOrZero(wheres.proposalsToday),
       countOrZero(wheres.previous.last7Days),
       countOrZero(wheres.previous.last30Days),
-      countOrZero(wheres.previous.newProposals),
+      countOrZero(wheres.previous.proposalsToday),
     ]);
     return {
       unread,
       last7Days,
       last30Days,
-      newProposals,
-      previous: { last7Days: previous7Days, last30Days: previous30Days, newProposals: previousProposals },
+      proposalsToday,
+      previous: { last7Days: previous7Days, last30Days: previous30Days, proposalsToday: previousProposalsToday },
     };
   }
 

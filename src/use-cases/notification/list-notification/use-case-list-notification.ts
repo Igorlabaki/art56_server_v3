@@ -29,7 +29,7 @@ function withChange({ previous, ...counts }: NotificationListSummaryCounts): Not
     change: {
       last7Days: periodChange(counts.last7Days, previous.last7Days),
       last30Days: periodChange(counts.last30Days, previous.last30Days),
-      newProposals: periodChange(counts.newProposals, previous.newProposals),
+      proposalsToday: periodChange(counts.proposalsToday, previous.proposalsToday),
     },
   };
 }

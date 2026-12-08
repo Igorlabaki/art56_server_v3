@@ -16,12 +16,12 @@ export interface NotificationListDbQuery {
 type NotificationPeriodCounts<T> = {
   last7Days: T;
   last30Days: T;
-  newProposals: T;
+  proposalsToday: T;
 };
 
 export interface NotificationListSummaryCounts extends NotificationPeriodCounts<number> {
   unread: number;
-  /** Janela imediatamente anterior, de mesmo tamanho, de cada contagem de periodo. */
+  /** Janela anterior de mesmo tamanho: 7 e 30 dias rolantes, e o dia civil anterior para proposalsToday. */
   previous: NotificationPeriodCounts<number>;
 }
 
