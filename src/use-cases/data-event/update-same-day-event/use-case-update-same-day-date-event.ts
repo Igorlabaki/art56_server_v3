@@ -24,8 +24,8 @@ class UpdateSameDayDateEventUseCase {
 
         const isNotAvailable = await this.dateEventRepository.checkAvailability({
             venueId,
-            endDate: startDate,
-            startDate: endDate,
+            endDate,
+            startDate,
         });
 
         if (isNotAvailable) {

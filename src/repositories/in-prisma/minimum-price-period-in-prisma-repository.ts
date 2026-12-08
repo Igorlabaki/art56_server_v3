@@ -14,28 +14,28 @@ export class PrismaMinimumPricePeriodRepository implements MinimumPricePeriodRep
 
     async list(venueId: string): Promise<MinimumPricePeriod[]> {
         return await this.prisma.minimumPricePeriod.findMany({
-            where: { venueId },
+            where: { venueId, rentalCategoryId: null },
             orderBy: { createdAt: "asc" },
         });
     }
 
     async getById(id: string): Promise<MinimumPricePeriod | null> {
         return await this.prisma.minimumPricePeriod.findFirst({
-            where: { id },
+            where: { id, rentalCategoryId: null },
         });
     }
 
     async update(params: UpdateMinimumPricePeriodRequestParams): Promise<MinimumPricePeriod> {
         const { id, ...data } = params;
         return await this.prisma.minimumPricePeriod.update({
-            where: { id },
+            where: { id, rentalCategoryId: null },
             data,
         });
     }
 
     async delete(id: string): Promise<MinimumPricePeriod> {
         return await this.prisma.minimumPricePeriod.delete({
-            where: { id },
+            where: { id, rentalCategoryId: null },
         });
     }
 }

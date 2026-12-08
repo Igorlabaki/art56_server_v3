@@ -3,6 +3,7 @@ import { negotiatedPriceCents, negotiatedServicePrices } from "./negotiated-pric
 import { optionalProposalEmail } from "./proposal-email-schema";
 import { EVENT_CATEGORIES } from "../../functions/event-category";
 import { serviceCourtesySchema } from "./service-courtesy-schema";
+import { serviceAddOnsSchema, serviceAttendanceSchema, serviceGalleriesSchema, serviceMenusSchema } from "./service-composition-schema";
 
 export const updateProposalPerPersonRequestParams = z.object({
     proposalId: z.string(),
@@ -13,6 +14,7 @@ export const updateProposalPerPersonRequestParams = z.object({
         startDay: z.string().optional(),
         endDay: z.string().optional(),
         venueId: z.string(),
+        rentalCategoryId: z.string().uuid().optional(),
         endHour: z.string(),
         whatsapp: z.string(),
         startHour: z.string(),
@@ -20,6 +22,12 @@ export const updateProposalPerPersonRequestParams = z.object({
         description: z.string(),
         knowsVenue: z.boolean(),
         email: optionalProposalEmail,
+        priceDecision: z.object({
+            action: z.enum(["keep", "apply"]),
+            savedCents: z.number().int().nonnegative(),
+            proposedCents: z.number().int().nonnegative(),
+            manual: z.boolean(),
+        }).optional(),
         totalAmountInput: z.string(),
         extraHourPriceCents: negotiatedPriceCents.nullable().optional(),
         negotiatedServicePrices,
@@ -34,6 +42,10 @@ export const updateProposalPerPersonRequestParams = z.object({
             hours: z.number().int().min(0).max(8760),
         })).max(100).optional(),
         serviceCourtesy: serviceCourtesySchema,
+        serviceAttendance: serviceAttendanceSchema.optional(),
+        serviceMenus: serviceMenusSchema.optional(),
+        serviceGalleries: serviceGalleriesSchema.optional(),
+        serviceAddOns: serviceAddOnsSchema.optional(),
         adressComplement: z.string().optional(),
         type: z.enum(["EVENT", "OTHER", "BARTER", "PRODUCTION", "OVERNIGHT"]),
         eventCategory: z.enum(EVENT_CATEGORIES).nullable().optional(),

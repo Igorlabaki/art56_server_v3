@@ -13,12 +13,15 @@ import { GoalRepositoryInterface } from "../../../repositories/interface/goal-re
 import { UpdateProposalPerPersonRequestParams } from "../../../zod/proposal/update-proposal-per-person-params-schema";
 import { calcEventDuration } from "../../../functions/calc-event-duration";
 import { resolveEventCategory } from "../../../functions/event-category";
-import { assertChosenServiceHours, quoteServiceLines, serviceCourtesyMap, serviceHoursMap, storedNegotiatedPrices, sumServiceQuote } from "../../../functions/quote-service-lines";
+import { assertChosenServiceHours, quoteServiceLines, serviceCourtesyMap, serviceHoursMap, storedNegotiatedPrices, storedServiceAttendance, sumServiceQuote } from "../../../functions/quote-service-lines";
+import { serviceGallerySchema, serviceMenuSchema } from "../../../zod/services/service-menu-schema";
+import { storedServiceAddOns } from "../../../functions/quote-service-lines";
 import { assertCourtesyAllowed, assertDiscountAllowed, CourtesyAuthorizer, EDIT_PROPOSAL_DENIAL } from "../proposal-quote-authorizer";
 import { applyProposalDiscount, discountPercentValue, NO_DISCOUNT } from "../../../functions/proposal-discount";
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
 import { HttpForbiddenError } from "../../../errors/errors-type/http-forbidden-error";
 import { NO_QUOTE_MESSAGE } from "../quote-proposal/use-case-quote-proposal";
+import { negotiatedRental, quoteRental, rentalUnit, rentalWrite, resolveRental } from "../rental-pricing";
 class UpdateProposalPerPersonUseCase {
     constructor(
         private userRepository: UserRepositoryInterface,
@@ -43,7 +46,19 @@ class UpdateProposalPerPersonUseCase {
         }
         //
 
-        const { date, startDay, endDay, endHour, startHour, totalAmountInput, serviceIds, serviceHours, serviceCourtesy, guestNumber, venueId, userId, eventCategory, discountPercent, exemptGuestCount, halfGuestCount, extraHourCourtesyQuantity, extraHourPriceCents, negotiatedServicePrices, ...fields } = param.data
+        const { date, startDay, endDay, endHour, startHour, totalAmountInput, serviceIds, serviceHours, serviceCourtesy, serviceAttendance, serviceMenus, serviceAddOns, serviceGalleries, guestNumber, venueId, userId, eventCategory, discountPercent, exemptGuestCount, halfGuestCount, extraHourCourtesyQuantity, extraHourPriceCents, negotiatedServicePrices, rentalCategoryId, priceDecision, ...fields } = param.data
+        if (serviceAttendance !== undefined || serviceMenus !== undefined || serviceAddOns !== undefined || serviceGalleries !== undefined) {
+            if (!this.courtesyAuthorizer) throw new HttpForbiddenError(EDIT_PROPOSAL_DENIAL.message);
+            await this.courtesyAuthorizer.assert(authUserId ?? undefined, proposal.venueId, EDIT_PROPOSAL_DENIAL,
+                ["EDIT_VENUE_PROPOSALS", "EDIT_VENUE_INFO"]);
+            if (proposal.approved || proposal.termsAccepted || proposal.paid) {
+                throw new HttpBadRequestError("A composição aceita precisa de uma nova revisão.");
+            }
+            for (const gallery of Object.values(serviceGalleries ?? {})) {
+                if (!this.serviceRepository.assertGallery) throw new HttpForbiddenError(EDIT_PROPOSAL_DENIAL.message);
+                await this.serviceRepository.assertGallery(proposal.venueId, gallery);
+            }
+        }
         const nextExemption = exemptGuestCount ?? proposal.exemptGuestCount ?? 0;
         const nextHalf = halfGuestCount ?? proposal.halfGuestCount ?? 0;
         const nextExtraCourtesy = extraHourCourtesyQuantity ?? proposal.extraHourCourtesyQuantity ?? 0;
@@ -79,12 +94,23 @@ class UpdateProposalPerPersonUseCase {
         if (!venue) {
             throw new HttpResourceNotFoundError("Locacao")
         }
+        const selectedRental = rentalCategoryId ?? proposal.rentalCategoryId;
+        if (selectedRental) {
+            if (!this.courtesyAuthorizer) throw new HttpForbiddenError(EDIT_PROPOSAL_DENIAL.message);
+            await this.courtesyAuthorizer.assert(authUserId ?? undefined, proposal.venueId, EDIT_PROPOSAL_DENIAL,
+                ["EDIT_VENUE_PROPOSALS", "EDIT_VENUE_INFO"]);
+            if (proposal.approved || proposal.termsAccepted || proposal.paid || (proposal.amountPaid ?? 0) > 0) {
+                throw new HttpBadRequestError("A locação deste orçamento já foi confirmada.");
+            }
+        }
+        const rental = await resolveRental(venue, param.data.type, { startDate, endDate, nights }, selectedRental);
 
         if (exemptGuestCount !== undefined || nextExemption > 0 || halfGuestCount !== undefined || nextHalf > 0 || extraHourCourtesyQuantity !== undefined || nextExtraCourtesy > 0 || extraHourPriceCents !== undefined || nextExtraHourPrice || negotiatedServicePrices !== undefined || nextPrices.length) {
             if (!this.courtesyAuthorizer) throw new HttpForbiddenError(EDIT_PROPOSAL_DENIAL.message);
             await this.courtesyAuthorizer.assert(authUserId ?? undefined, proposal.venueId, EDIT_PROPOSAL_DENIAL,
                 ["EDIT_VENUE_PROPOSALS", "EDIT_VENUE_INFO"]);
-            validateGuestSplit(nextExemption, nextHalf, Number(guestNumber), venue.pricingModel);
+            const unit = rentalUnit(rental) ?? venue.pricingModel;
+            if (unit !== "PER_HOUR") validateGuestSplit(nextExemption, nextHalf, Number(guestNumber), unit);
             if (param.data.type === "BARTER" && (nextExemption > 0 || nextHalf > 0 || nextExtraCourtesy > 0 || nextExtraHourPrice || nextPrices.length)) {
                 throw new HttpBadRequestError("Permutas não têm convidados pagantes.");
             }
@@ -92,14 +118,16 @@ class UpdateProposalPerPersonUseCase {
 
         const savedAcrossDays = proposal.startDate && proposal.endDate &&
             wallClockDateIsoFromDate(proposal.startDate) !== wallClockDateIsoFromDate(proposal.endDate);
-        if (nights === undefined && (
+        if (!rental && nights === undefined && (
             proposal.type === "OVERNIGHT" ||
             (venue.hasOvernightStay && savedAcrossDays) ||
             requiresExplicitProposalPeriod(proposal.startDate, proposal.endDate)
         )) {
             throw new HttpBadRequestError("Informe o check-in e o checkout para preservar o período do pernoite.");
         }
-        const quotedServices = await this.serviceRepository.listForQuote(param.data.venueId, serviceIds)
+        const currentLines = proposal.proposalServices ?? [];
+        const quotedServices = await this.serviceRepository.listForQuote(param.data.venueId, serviceIds, currentLines.map((line) => line.serviceId))
+        const storedById = new Map(currentLines.map((line) => [line.serviceId, line]));
         const hoursByServiceId = serviceHoursMap(serviceHours)
         assertChosenServiceHours(serviceIds, quotedServices, hoursByServiceId, calcEventDuration(startDate, endDate))
         const serviceLines = quoteServiceLines({
@@ -112,11 +140,37 @@ class UpdateProposalPerPersonUseCase {
             hoursByServiceId,
             courtesyByServiceId,
             negotiatedPrices: nextPrices,
+            attendance: serviceAttendance ?? storedServiceAttendance(currentLines).filter((entry) => serviceIds.includes(entry.serviceId)),
+            addOns: { ...storedServiceAddOns(currentLines), ...serviceAddOns },
+        }).map((line) => {
+            const catalog = quotedServices.find((service) => service.id === line.serviceId);
+            const stored = storedById.get(line.serviceId);
+            const menu = serviceMenuSchema.safeParse(serviceMenus?.[line.serviceId] ?? stored?.menu ?? catalog?.menu);
+            const gallery = serviceGallerySchema.safeParse(serviceGalleries?.[line.serviceId] ?? stored?.gallery ?? catalog?.gallery);
+            return {
+                ...line,
+                ...(stored?.serviceName || catalog?.name ? { serviceName: stored?.serviceName ?? catalog?.name } : {}),
+                ...(menu.success ? { menu: menu.data } : {}),
+                ...(gallery.success ? { gallery: gallery.data.filter((art) => art.isPublic) } : {}),
+            };
         })
         const totalAmountService = sumServiceQuote(serviceLines)
+        const quantity = { guestNumber: Number(guestNumber), exemptGuestCount: nextExemption, halfGuestCount: nextHalf };
+        const categoryAmounts = await quoteRental(rental, {
+            ...quantity, services: totalAmountService, extraHourCourtesyQuantity: nextExtraCourtesy, extraHourPriceCents: nextExtraHourPrice,
+        });
+        const hasAcceptedComposition = (proposal.approved || proposal.termsAccepted || proposal.paid) &&
+            currentLines.some((line) => line.menu != null || line.gallery != null || line.halfQuantity != null || line.addOns != null);
+        if (hasAcceptedComposition && (serviceLines.length !== currentLines.length || serviceLines.some((line) => {
+            const stored = storedById.get(line.serviceId);
+            return !stored || line.quantity !== stored.quantity || line.courtesyQuantity !== stored.courtesyQuantity ||
+                line.unitPrice !== stored.unitPrice || Math.round(line.amount * 100) !== Math.round((stored.amount ?? -1) * 100);
+        }))) {
+            throw new HttpBadRequestError("Para alterar os serviços contratados, prepare uma revisão do orçamento.");
+        }
         const withLines = (update: UpdateProposalInDbParam): UpdateProposalInDbParam => ({
             ...update,
-            data: { ...update.data, serviceLines },
+            data: hasAcceptedComposition ? update.data : { ...update.data, serviceLines },
         })
 
         let updateProposalInDbParam: UpdateProposalInDbParam;
@@ -179,19 +233,24 @@ class UpdateProposalPerPersonUseCase {
             return formatedResponse
         }
 
-        const hasCatalogPrice = Boolean(catalogUnitPrice(venue)) && (
+        const hasCatalogPrice = categoryAmounts || Boolean(catalogUnitPrice(venue)) && (
             nights !== undefined || venue.pricingModel === "PER_PERSON" || venue.pricingModel === "PER_PERSON_HOUR"
         );
 
+        if (priceDecision && !hasCatalogPrice) throw new HttpBadRequestError(NO_QUOTE_MESSAGE);
         if ((percent > 0 || nextExemption > 0 || nextHalf > 0 || nextExtraCourtesy > 0 || nextExtraHourPrice) && !hasCatalogPrice) throw new HttpBadRequestError(NO_QUOTE_MESSAGE);
 
-        if ((percent > 0 || Number(totalAmountInput) === proposal.totalAmount || ((exemptGuestCount !== undefined || halfGuestCount !== undefined || extraHourCourtesyQuantity !== undefined || extraHourPriceCents !== undefined || negotiatedServicePrices !== undefined) && totalAmountInput === "") || nextExtraCourtesy > 0 || nextExtraHourPrice) && hasCatalogPrice) {
+        const changedPricing = exemptGuestCount !== undefined || halfGuestCount !== undefined ||
+            extraHourCourtesyQuantity !== undefined || extraHourPriceCents !== undefined || negotiatedServicePrices !== undefined ||
+            serviceAttendance !== undefined || serviceAddOns !== undefined;
+        if (priceDecision || categoryAmounts || ((percent > 0 || Number(totalAmountInput) === proposal.totalAmount || (changedPricing && totalAmountInput === "") ||
+            nextExtraCourtesy > 0 || nextExtraHourPrice) && hasCatalogPrice)) {
 
-            const adjusted = await adjustVenueUnitPrice(venue, startDate, {
+            const adjusted = categoryAmounts ? null : await adjustVenueUnitPrice(venue, startDate, {
                 proposalRepository: this.proposalRepository,
                 goalRepository: this.goalRepository,
             });
-            const amounts = adjusted && calcProposalAmounts({
+            const amounts = categoryAmounts ?? (adjusted && calcProposalAmounts({
                 venue,
                 unitPrice: adjusted.unitPrice,
                 hasMonthlyRevenue: adjusted.hasMonthlyRevenue,
@@ -204,16 +263,46 @@ class UpdateProposalPerPersonUseCase {
                 halfGuestCount: nextHalf,
                 extraHourCourtesyQuantity: nextExtraCourtesy,
                 extraHourPriceCents: nextExtraHourPrice,
-            });
+            }));
             if (!amounts) throw Error("Erro ao calcular o orcamento");
+            const calculated = applyProposalDiscount(amounts.totalAmount, percent);
+            const entered = Number(totalAmountInput);
+            const keep = priceDecision?.action === "keep";
+            const useEntered = priceDecision ? priceDecision.manual : !percent && !!totalAmountInput && entered !== proposal.totalAmount;
+            const proposed = useEntered ? applyProposalDiscount(entered, 0) : calculated;
+            if (priceDecision) {
+                if ((useEntered && (!totalAmountInput || percent > 0)) ||
+                    Math.round(proposal.totalAmount * 100) !== priceDecision.savedCents ||
+                    Math.round(proposed.totalAmount * 100) !== priceDecision.proposedCents) {
+                    throw new HttpBadRequestError("O preço mudou. Recarregue o orçamento e confira os valores antes de salvar.");
+                }
+                if (keep || useEntered) {
+                    if (!this.courtesyAuthorizer) throw new HttpForbiddenError(EDIT_PROPOSAL_DENIAL.message);
+                    await this.courtesyAuthorizer.assert(authUserId ?? undefined, proposal.venueId, EDIT_PROPOSAL_DENIAL,
+                        ["EDIT_VENUE_PROPOSALS", "EDIT_VENUE_INFO"]);
+                }
+            }
+            const finalPrice = keep ? {
+                totalAmount: proposal.totalAmount,
+                discountPercent: proposal.discountPercent ?? 0,
+                discountAmount: proposal.discountAmount ?? 0,
+            } : proposed;
+            const manual = keep || (useEntered && Boolean(categoryAmounts || priceDecision) && entered !== amounts.totalAmount);
+            const basePrice = manual
+                ? Math.round((finalPrice.totalAmount + finalPrice.discountAmount - totalAmountService -
+                    amounts.extraHoursQty * amounts.extraHourPrice) * 100) / 100
+                : amounts.basePrice;
+            if (manual && basePrice < 0) throw new HttpBadRequestError("O valor negociado precisa cobrir os serviços e as horas extras.");
+            const detail = manual ? negotiatedRental(categoryAmounts?.rentalPricing, basePrice) : categoryAmounts?.rentalPricing;
 
             updateProposalInDbParam = {
                 data: {
                     ...rest,
+                    ...rentalWrite(rental, quantity, basePrice, detail),
                     endDate,
                     startDate,
-                    basePrice: amounts.basePrice,
-                    ...applyProposalDiscount(percent || !totalAmountInput || Number(totalAmountInput) === proposal.totalAmount ? amounts.totalAmount : Number(totalAmountInput), percent),
+                    basePrice,
+                    ...finalPrice,
                     extraHoursQty: amounts.extraHoursQty,
                     extraHourPrice: amounts.extraHourPrice,
                     serviceIds,

@@ -296,11 +296,14 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
           orderBy: [{ position: "asc" }, { createdAt: "asc" }],
         },
         services: {
+          where: { archivedAt: null },
           select: {
             id: true,
             name: true,
             description: true,
             imageUrl: true,
+            menu: true,
+            gallery: true,
           },
           orderBy: { name: "asc" },
         },
@@ -388,8 +391,8 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
             permissions: true
           }
         },
-        seasonalFee: true,
-        minimumPricePeriods: true,
+        seasonalFee: { where: { rentalCategoryId: null } },
+        minimumPricePeriods: { where: { rentalCategoryId: null } },
         contracts: true,
         attachments: true,
         Payment: true
@@ -449,7 +452,7 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
         texts: true,
         images: true,
         logoUrl: true,
-        services: true,
+        services: { where: { archivedAt: null } },
         maxGuest: true,
         tiktokUrl: true,
         questions: true,

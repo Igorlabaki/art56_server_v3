@@ -49,6 +49,8 @@ export function validateGuestSplit(exempt: number, half: number, guests: number,
 
 export type VenueForAmounts = {
     id: string;
+    legacyRentalCategoryId?: string | null;
+    rentalCategoriesPublicEnabled?: boolean;
     pricingModel: PricingModel;
     pricePerPerson?: number | null;
     pricePerPersonHour?: number | null;

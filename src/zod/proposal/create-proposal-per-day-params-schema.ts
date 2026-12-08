@@ -6,6 +6,7 @@ import { serviceCourtesySchema } from "./service-courtesy-schema";
 export const createProposalPerDayRequestParamsSchema = z.object({
     completeClientName: z.string(),
     venueId: z.string(),
+    rentalCategoryId: z.string().uuid().optional(),
     endHour: z.string(),
     endDay: z.string(),
     startDay: z.string(),

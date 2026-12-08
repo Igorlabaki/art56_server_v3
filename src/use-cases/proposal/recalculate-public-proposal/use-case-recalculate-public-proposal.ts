@@ -1,15 +1,17 @@
-import { ProposalType } from "@prisma/client";
+import { createHash } from "node:crypto";
+import { Prisma, ProposalType } from "@prisma/client";
+import { HttpConflictError } from "../../../errors/errors-type/htttp-conflict-error";
+import { quoteRental, rentalUnit, rentalWrite, resolveRental } from "../rental-pricing";
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error";
 import {
     adjustVenueUnitPrice,
     calcProposalAmounts,
-    supportsGuestExemption,
     ProposalAmounts,
     VenueForAmounts,
 } from "../../../functions/proposal-amounts";
 import { applyProposalDiscount, discountRemovedSuffix } from "../../../functions/proposal-discount";
-import { quoteServiceLines, storedNegotiatedPrices, sumServiceQuote } from "../../../functions/quote-service-lines";
+import { quoteServiceLines, storedNegotiatedPrices, storedServiceAddOns, storedServiceAttendance, sumServiceQuote } from "../../../functions/quote-service-lines";
 import { transformDate } from "../../../functions/transform-date";
 import {
     formatWallClockTime,
@@ -32,6 +34,8 @@ type RecalculatePublicProposalParams = {
     date: string;
     guestNumber: number;
     hours: number;
+    preview?: true;
+    reviewKey?: string;
 };
 
 type VenueForRecalc = VenueForAmounts & {
@@ -54,14 +58,18 @@ class RecalculatePublicProposalUseCase {
             throw new HttpResourceNotFoundError("Orcamento");
         }
 
-        if (proposal.approved || proposal.paid) {
+        if (proposal.approved || proposal.paid || (proposal.rentalCategoryId && (proposal.termsAccepted || (proposal.amountPaid ?? 0) > 0))) {
             throw new HttpBadRequestError(CONFIRMED_MESSAGE);
         }
         if (proposal.optionSet?.publishedRevision) {
             throw new HttpBadRequestError("Peça ao espaço um ajuste nas opções publicadas.");
         }
 
-        if (wallClockDateIsoFromDate(proposal.startDate) !== wallClockDateIsoFromDate(proposal.endDate)) {
+        const hourly = proposal.rentalPricing && typeof proposal.rentalPricing === "object" &&
+            !Array.isArray(proposal.rentalPricing) && proposal.rentalPricing.unit === "PER_HOUR";
+        const originalEndDay = wallClockDateIsoFromDate(proposal.endDate);
+        if (wallClockDateIsoFromDate(proposal.startDate) !== originalEndDay &&
+            !(hourly && formatWallClockTime(proposal.endDate) === "00:00" && +proposal.endDate - +proposal.startDate <= 86_400_000)) {
             throw new HttpBadRequestError(MULTI_DAY_MESSAGE);
         }
 
@@ -76,12 +84,16 @@ class RecalculatePublicProposalUseCase {
         }
 
         const startHour = formatWallClockTime(proposal.startDate);
-        const endHour = endHourOnTheSameDay(startHour, params.hours);
-        const { startDate, endDate } = transformDate({
+        const endHour = hourly ? startHour : endHourOnTheSameDay(startHour, params.hours);
+        const dates = transformDate({
             date: params.date,
             startHour,
             endHour,
         });
+        const startDate = dates.startDate;
+        const minutes = Math.round(params.hours * 60);
+        const endDate = hourly ? new Date(+startDate + minutes * 60_000) : dates.endDate;
+        const rental = await resolveRental(venue, proposal.type, { startDate, endDate }, proposal.rentalCategoryId);
 
         const storedServices = proposalServices(proposal as { proposalServices?: StoredService[] });
         const serviceIds = storedServices.map((item) => item.serviceId);
@@ -98,7 +110,7 @@ class RecalculatePublicProposalUseCase {
         const serviceLines = quoteServiceLines({
             venueId: venue.id,
             serviceIds,
-            services: await this.serviceRepository.listForQuote(venue.id, serviceIds),
+            services: await this.serviceRepository.listForQuote(venue.id, serviceIds, serviceIds),
             guestNumber: params.guestNumber,
             startDate,
             endDate,
@@ -106,6 +118,8 @@ class RecalculatePublicProposalUseCase {
             courtesyByServiceId,
             courtesyMode: "clamp",
             negotiatedPrices: storedNegotiatedPrices(storedServices),
+            attendance: storedServiceAttendance(storedServices),
+            addOns: storedServiceAddOns(storedServices),
         });
         const totalAmountService = sumServiceQuote(serviceLines);
 
@@ -113,9 +127,10 @@ class RecalculatePublicProposalUseCase {
             proposal.exemptGuestCount ?? 0,
             proposal.halfGuestCount ?? 0,
             params.guestNumber,
-            supportsGuestExemption(venue.pricingModel),
+            (rentalUnit(rental) ?? venue.pricingModel) === "PER_PERSON" || (rentalUnit(rental) ?? venue.pricingModel) === "PER_PERSON_HOUR",
         );
-        const amounts = await this.calculateAmounts({
+        const categoryAmounts = await quoteRental(rental, { ...guestSplit, guestNumber: params.guestNumber, services: totalAmountService });
+        const amounts = categoryAmounts ?? await this.calculateAmounts({
             venue,
             startDate,
             endDate,
@@ -132,11 +147,27 @@ class RecalculatePublicProposalUseCase {
         const unchanged =
             wallClockDateIsoFromDate(startDate) === wallClockDateIsoFromDate(proposal.startDate) &&
             params.guestNumber === proposal.guestNumber &&
-            endHour === formatWallClockTime(proposal.endDate);
+            +endDate === +proposal.endDate;
         const discount = applyProposalDiscount(amounts.totalAmount, unchanged ? storedPercent : 0);
+        const rentalData = rentalWrite(rental, { ...guestSplit, guestNumber: params.guestNumber }, amounts.basePrice, categoryAmounts?.rentalPricing);
+        const result = {
+            id: proposal.id, startDate, endDate, guestNumber: params.guestNumber,
+            basePrice: amounts.basePrice, extraHoursQty: amounts.extraHoursQty, extraHourPrice: amounts.extraHourPrice,
+            ...discount, ...rentalData,
+        };
+        if (rental) {
+            const reviewKey = createHash("sha256").update(JSON.stringify([proposal.updatedAt, result, serviceLines])).digest("hex");
+            if (params.preview) return { success: true, message: "Cotação revisada", data: { ...result, reviewKey } };
+            if (params.reviewKey !== reviewKey) {
+                const error = new HttpConflictError("Confira o valor atualizado antes de confirmar.");
+                error.message = "Confira o valor atualizado antes de confirmar.";
+                throw error;
+            }
+        }
 
         const updated = await this.proposalRepository.update({
             proposalId: proposal.id,
+            ...(rental ? { expectedUpdatedAt: proposal.updatedAt } : {}),
             data: {
                 startDate,
                 endDate,
@@ -148,9 +179,17 @@ class RecalculatePublicProposalUseCase {
                 extraHoursQty: amounts.extraHoursQty,
                 extraHourPrice: amounts.extraHourPrice,
                 ...discount,
+                ...rentalData,
                 serviceIds,
                 serviceLines,
             },
+        }).catch((error: unknown) => {
+            if (rental && error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
+                const conflict = new HttpConflictError("O orçamento mudou. Recalcule e revise novamente.");
+                conflict.message = "O orçamento mudou. Recalcule e revise novamente.";
+                throw conflict;
+            }
+            throw error;
         });
 
         if (!updated) {
@@ -177,6 +216,7 @@ class RecalculatePublicProposalUseCase {
                 extraHoursQty: amounts.extraHoursQty,
                 extraHourPrice: amounts.extraHourPrice,
                 ...discount,
+                ...rentalData,
             },
         };
     }
@@ -239,7 +279,7 @@ function endHourOnTheSameDay(startHour: string, hours: number): string {
     const minute = Number(minuteText);
     const endHour = hour + hours;
 
-    if (!Number.isInteger(hour) || !Number.isInteger(minute) || endHour > 23) {
+    if (!Number.isInteger(hour) || !Number.isInteger(minute) || !Number.isInteger(hours) || endHour > 23) {
         throw new HttpBadRequestError(SAME_DAY_HOURS_MESSAGE);
     }
 
@@ -247,6 +287,9 @@ function endHourOnTheSameDay(startHour: string, hours: number): string {
 }
 
 type StoredService = {
+    addOns?: unknown;
+    halfQuantity?: number | null;
+    manualAttendance?: boolean | null;
     negotiatedPrice?: boolean;
     unitPrice?: number | null;
     serviceId: string;

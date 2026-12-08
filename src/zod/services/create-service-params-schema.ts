@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { serviceGallerySchema, serviceMenuSchema } from "./service-menu-schema";
 
 const description = z.string().max(500, "Descricao passa de 500 caracteres").optional().nullable()
     .transform((value) => {
@@ -12,6 +13,8 @@ export const createServiceSchema = z.object({
     price: z.coerce.number().min(0, "Preco do servico nao pode ser negativo"),
     pricingType: z.enum(["FIXED", "PER_HOUR", "PER_PERSON"]).optional().default("FIXED"),
     description,
+    menu: serviceMenuSchema.optional(),
+    gallery: serviceGallerySchema.optional(),
     imageUrl: z.string().optional().nullable(),
     photoId: z.string().trim().min(1).optional().nullable(),
     venueId: z.string(),

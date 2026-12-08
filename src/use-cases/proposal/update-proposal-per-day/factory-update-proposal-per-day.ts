@@ -9,6 +9,7 @@ import { PrismaProposalRepository } from "../../../repositories/in-prisma/propos
 import { PrismaGoalRepository } from "../../../repositories/in-prisma/goal-in-prisma-repository";
 import { PrismaUserVenuePermissionRepository } from "../../../repositories/in-prisma/user-venue-permission-in-prisma-repository";
 import { ProposalQuoteAuthorizer } from "../proposal-quote-authorizer";
+import { UpdateProposalPerPersonUseCase } from "../update-proposal-per-person/use-case-update-proposal-per-person";
 
 export const updateProposalPerDayFactory = () => {
   const prismaUserRepository = new PrismaUserRepository(prismaClient);
@@ -17,6 +18,11 @@ export const updateProposalPerDayFactory = () => {
   const prismaHistoryRepository = new PrismaHistoryRepository(prismaClient);
   const prismaProposalRepository = new PrismaProposalRepository(prismaClient);
   const prismaGoalRepository = new PrismaGoalRepository(prismaClient);
+  const authorizer = new ProposalQuoteAuthorizer(prismaVenueRepository, new PrismaUserVenuePermissionRepository(prismaClient));
+  const updateCategorized = new UpdateProposalPerPersonUseCase(
+    prismaUserRepository, prismaVenueRepository, prismaServiceRepository, prismaHistoryRepository,
+    prismaProposalRepository, prismaGoalRepository, authorizer,
+  );
   const updateProposalUseCase = new UpdateProposalPerDayUseCase(
     prismaUserRepository,
     prismaVenueRepository,
@@ -24,7 +30,8 @@ export const updateProposalPerDayFactory = () => {
     prismaHistoryRepository,
     prismaProposalRepository,
     prismaGoalRepository,
-    new ProposalQuoteAuthorizer(prismaVenueRepository, new PrismaUserVenuePermissionRepository(prismaClient)),
+    authorizer,
+    updateCategorized,
   );
   const updateProposalPerDayController = new UpdateProposalPerDayController(updateProposalUseCase);
 

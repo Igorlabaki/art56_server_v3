@@ -148,6 +148,8 @@ model Proposal {
   state               String?
   type                ProposalType
   eventCategory       EventCategory?
+  rentalCategoryId    String?
+  rentalPricing       Json?
   trafficSource       TrafficSource
   adressComplement    String?
   guestNumber         Int
@@ -190,9 +192,11 @@ model Proposal {
   optionSet           ProposalOptionSet?
   optionAcceptances   ProposalOptionAcceptance[]
   optionPolls         ProposalOptionPoll[]
+  serviceRevisions    ProposalServiceRevision[]
 
   @@index([venueId])
   @@index([venueId, startDate])
+  @@index([rentalCategoryId])
   @@index([trafficSource])
   @@index([email, startDate])
   @@index([completeClientName, startDate])
@@ -213,6 +217,20 @@ model ProposalOptionSet {
   proposal          Proposal  @relation(fields: [proposalId], references: [id], onDelete: Cascade)
 
   @@map("proposal_option_set")
+}
+
+model ProposalServiceRevision {
+  id              String    @id @default(uuid())
+  proposalId      String
+  baseUpdatedAt   DateTime
+  previous        Json
+  next            Json
+  createdBy       String
+  createdAt       DateTime  @default(now())
+  acceptedAt      DateTime?
+  proposal        Proposal  @relation(fields: [proposalId], references: [id], onDelete: Cascade)
+  @@index([proposalId, baseUpdatedAt])
+  @@map("proposal_service_revision")
 }
 
 model ProposalOptionAcceptance {
@@ -287,6 +305,12 @@ model Person {
 }
 
 model ProposalService {
+  serviceName      String?
+  menu             Json?
+  gallery          Json?
+  addOns           Json?
+  halfQuantity     Int?
+  manualAttendance Boolean?
   negotiatedPrice Boolean @default(false)
   id               String              @id @default(uuid())
   proposalId       String
@@ -312,6 +336,9 @@ model Service {
   price            Float
   pricingType      ServicePricingType @default(FIXED)
   description      String?            @db.VarChar(500)
+  menu             Json?
+  gallery          Json?
+  archivedAt       DateTime?
   imageUrl         String?            @db.Text
   photoId          String?
   venueId          String
@@ -324,6 +351,20 @@ model Service {
   @@index([venueId])
   @@index([photoId])
   @@map("service")
+}
+
+model ServiceArtwork {
+  id        String   @id @default(uuid())
+  venueId   String
+  objectKey String   @unique
+  mimeType  String
+  createdAt DateTime @default(now())
+  linkedAt  DateTime?
+  deletingAt DateTime?
+
+  @@index([venueId])
+  @@index([linkedAt, createdAt])
+  @@map("service_artwork")
 }
 
 model VenueRule {
@@ -398,7 +439,7 @@ model ProposalCost {
   amount    Float
   updatedAt DateTime     @updatedAt
   createdAt DateTime     @default(now())
-  proposals Proposal[]
+  proposals      Proposal[]
 
   @@map("proposalCost")
 }
@@ -455,7 +496,7 @@ model DateEvent {
   googleEventId    String?
   googleCalendarId String?
   venue            Venue          @relation(fields: [venueId], references: [id], onDelete: Cascade)
-  proposal         Proposal?      @relation(fields: [proposalId], references: [id], onDelete: Cascade)
+  proposal         Proposal?       @relation(fields: [proposalId], references: [id], onDelete: Cascade)
   notifications    Notification[]
 
   @@index([proposalId])
@@ -496,6 +537,8 @@ model Venue {
   proposalSecondaryColor String?               @db.VarChar(7)
   proposalTextColor      String?               @db.VarChar(7)
   minimumPrice           Float?                @default(0)
+  legacyRentalCategoryId String?
+  rentalCategoriesPublicEnabled Boolean          @default(false)
   whatsappNumber         String?
   tiktokUrl              String?
   instagramUrl           String?
@@ -540,6 +583,7 @@ model Venue {
   notifications          Notification[]
   seasonalFee            SeasonalFee[]
   minimumPricePeriods    MinimumPricePeriod[]
+  rentalCategories       VenueRentalCategory[]
   contracts              Contract[]            @relation("ContractVenues")
   attachments            Attachment[]
   goals                  Goal[]
@@ -652,6 +696,38 @@ model Goal {
   @@index([venueId])
 }
 
+model VenueRentalCategory {
+  id              String        @id @default(uuid())
+  venueId         String
+  name            String        @db.VarChar(80)
+  proposalType    ProposalType
+  unit            RentalPricingUnit
+  stay            Boolean       @default(false)
+  rateCents       Int
+  minimumCents    Int?
+  minimumMinutes  Int?
+  weekdays        String        @db.VarChar(13)
+  version         Int           @default(1)
+  initialKey      String?       @unique
+  archivedAt      DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  venue           Venue         @relation(fields: [venueId], references: [id], onDelete: Cascade)
+
+  @@unique([venueId, name])
+  @@index([venueId, archivedAt])
+  @@map("venue_rental_category")
+}
+
+enum RentalPricingUnit {
+  PER_PERSON
+  PER_HOUR
+  PER_DAY
+  PER_PERSON_DAY
+  PER_PERSON_HOUR
+  TIERED
+}
+
 model SeasonalFee {
   id           String          @id @default(uuid())
   type         SeasonalFeeType
@@ -661,9 +737,11 @@ model SeasonalFee {
   fee          Int
   venueId      String
   affectedDays String?
+  rentalCategoryId String?
   venue        Venue           @relation(fields: [venueId], references: [id], onDelete: Cascade)
 
   @@index([venueId])
+  @@index([venueId, rentalCategoryId])
 }
 
 model MinimumPricePeriod {
@@ -673,11 +751,13 @@ model MinimumPricePeriod {
   endDay    String
   price     Float
   venueId   String
+  rentalCategoryId String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   venue     Venue    @relation(fields: [venueId], references: [id], onDelete: Cascade)
 
   @@index([venueId])
+  @@index([venueId, rentalCategoryId])
   @@map("minimum_price_period")
 }
 

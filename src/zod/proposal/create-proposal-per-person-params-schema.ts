@@ -8,6 +8,7 @@ export const createProposalPerPersonRequestParamsSchema = z.object({
     date: z.string(),
     completeClientName: z.string(),
     venueId: z.string(),
+    rentalCategoryId: z.string().uuid().optional(),
     endHour: z.string(),
     whatsapp: z.string(),
     startHour: z.string(),

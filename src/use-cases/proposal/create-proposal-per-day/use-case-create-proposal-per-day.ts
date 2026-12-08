@@ -23,6 +23,8 @@ import { CreateProposalInDbParams, ProposalRepositoryInterface } from "../../../
 import { SeasonalFee, Venue } from "@prisma/client";
 import { GoalRepositoryInterface } from "../../../repositories/interface/goal-repository-interface";
 import { UserVenuePermissionRepositoryInterface } from "../../../repositories/interface/user-venue-permission-repository-interface";
+import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
+import { authorizeRentalCreation, negotiatedRental, quoteRental, rentalNights, rentalWrite, resolveRental } from "../rental-pricing";
 
 
 class CreateProposalPerDayUseCase {
@@ -41,8 +43,7 @@ class CreateProposalPerDayUseCase {
     async execute(params: CreateProposalPerDayRequestParamsSchema, authUserId: string | null = null) {
         let createProposalPerDayInDb: CreateProposalInDbParams;
 
-        const { startDay, endDay, endHour, startHour, totalAmountInput, serviceIds, serviceHours, serviceCourtesy, guestNumber, userId, eventCategory, ...fields } = params
-        const rest = { ...fields, eventCategory: resolveEventCategory(params.type, eventCategory) }
+        const { startDay, endDay, endHour, startHour, totalAmountInput, serviceIds, serviceHours, serviceCourtesy, guestNumber, userId, eventCategory, rentalCategoryId, ...fields } = params
 
         const courtesyByServiceId = serviceCourtesyMap(serviceCourtesy)
         await assertCourtesyAllowed(this.courtesyAuthorizer, authUserId, params.venueId, courtesyByServiceId)
@@ -56,12 +57,20 @@ class CreateProposalPerDayUseCase {
         const userVenuePermission = await this.userVenuePermissionRepository.getUserVenuePermission({organizationId: venue.organizationId, userId: userId as string, venueId: venue.id})
         
 
-        const { startDate } = transformDate({ date: params.startDay, endHour: params.endHour, startHour: venue.checkIn ? venue.checkIn : params.startHour, divisor: "/" })
-        const { endDate } = transformDate({ date: params.endDay, endHour: venue.checkOut ? venue.checkOut : params.endHour, startHour: venue.checkOut ? venue.checkOut : params.endHour, divisor: "/" })
+        const legacy = !rentalCategoryId || rentalCategoryId === venue.legacyRentalCategoryId;
+        const checkIn = legacy ? venue.checkIn || startHour : startHour;
+        const checkOut = legacy ? venue.checkOut || endHour : endHour;
+        const { startDate } = transformDate({ date: startDay, endHour: checkIn, startHour: checkIn, divisor: "/" });
+        const { endDate } = transformDate({ date: endDay, endHour: checkOut, startHour: checkOut, divisor: "/" });
+        const rental = await resolveRental(venue, params.type, { startDate, endDate, nights: rentalNights(startDate, endDate) }, rentalCategoryId, true);
+        await authorizeRentalCreation(venue, rentalCategoryId, Number(totalAmountInput ?? 0), authUserId, this.courtesyAuthorizer, Boolean(rental && !rentalCategoryId));
+        const quantity = { guestNumber: Number(guestNumber) };
+        const rest = { ...fields, ...rentalWrite(rental, quantity), eventCategory: resolveEventCategory(params.type, eventCategory) };
         const quotedServices = await this.serviceRepository.listForQuote(params.venueId, serviceIds)
         const hoursByServiceId = serviceHoursMap(serviceHours)
         assertChosenServiceHours(serviceIds, quotedServices, hoursByServiceId, calcEventDuration(startDate, endDate))
         const serviceLines = quoteServiceLines({
+            copyComposition: true,
             venueId: params.venueId,
             serviceIds,
             services: quotedServices,
@@ -72,6 +81,32 @@ class CreateProposalPerDayUseCase {
             courtesyByServiceId,
         })
         const totalAmountService = sumServiceQuote(serviceLines)
+
+        const categoryAmounts = await quoteRental(rental, { ...quantity, services: totalAmountService });
+        if (categoryAmounts) {
+            const requestedAmount = Number(totalAmountInput ?? 0);
+            const manual = requestedAmount === categoryAmounts.totalAmount ? 0 : requestedAmount;
+            const basePrice = manual ? Math.round((manual - totalAmountService) * 100) / 100 : categoryAmounts.basePrice;
+            if (basePrice < 0) throw new HttpBadRequestError("O valor negociado precisa cobrir os serviços.");
+            const pricing = manual ? negotiatedRental(categoryAmounts.rentalPricing, basePrice) : categoryAmounts.rentalPricing;
+            const proposal = await this.proposalRepository.createPerDay({
+                ...rest, ...rentalWrite(rental, quantity, basePrice, pricing),
+                startDate, endDate, serviceIds, serviceLines, ...quantity,
+                basePrice, totalAmount: manual || categoryAmounts.totalAmount, extraHoursQty: 0, extraHourPrice: 0,
+            });
+            if (!proposal) throw new Error("Erro na conexão com o banco de dados.");
+            await this.notificationRepository.create({
+                venueId: venue.id, proposalId: proposal.id, type: "PROPOSAL",
+                content: `Novo orçamento de ${proposal.completeClientName}, para ${formatWallClockDateBr(startDate)}`,
+            });
+            const actor = authUserId ? await this.userRepository.getById(authUserId) : null;
+            await this.historyRepository.create({
+                proposalId: proposal.id,
+                ...(actor ? { userId: actor.id, username: actor.username } : {}),
+                action: actor ? `${actor.username} criou este orçamento` : "Cliente criou este orçamento pelo site",
+            });
+            return { success: true, message: "Orçamento criado com sucesso", data: proposal, count: 1, type: "Proposal" };
+        }
 
         if (params.type === "BARTER") {
             createProposalPerDayInDb = {

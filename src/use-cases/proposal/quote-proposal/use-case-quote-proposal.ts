@@ -15,6 +15,7 @@ import { ProposalRepositoryInterface } from "../../../repositories/interface/pro
 import { ServiceRepositoryInterface } from "../../../repositories/interface/service-repository-interface";
 import { QuoteProposalBody } from "../../../zod/proposal/quote-proposal-schema";
 import { EDIT_PROPOSAL_DENIAL, ProposalQuoteAuthorizer } from "../proposal-quote-authorizer";
+import { negotiatedRental, quoteRental, rentalWrite, RentalPricingSnapshot, resolveRental } from "../rental-pricing";
 
 export const NO_QUOTE_MESSAGE = "Este espaço não calcula o orçamento sozinho. Informe o Total.";
 
@@ -32,6 +33,7 @@ export type ProposalQuote = {
     automaticExtraHourPrice?: number;
     extraHourCourtesyQuantity?: number;
     serviceLines?: ServiceQuoteLine[];
+    rentalPricing?: RentalPricingSnapshot;
 };
 
 const BARTER_QUOTE: ProposalQuote = {
@@ -52,7 +54,7 @@ class QuoteProposalUseCase {
     ) { }
 
     async execute(params: QuoteProposalBody & { userId?: string; manualSubtotalCents?: number }, includeServiceLines = false, forOption = false,
-        publishedVenue?: Awaited<ReturnType<ProposalQuoteAuthorizer["assert"]>>) {
+        publishedVenue?: Awaited<ReturnType<ProposalQuoteAuthorizer["assert"]>>, retainedServiceIds?: string[]) {
         const { startDate, endDate, nights } = resolveProposalPeriod(params);
         const venue = publishedVenue ?? (forOption
             ? await this.authorizer.assert(params.userId, params.venueId, EDIT_PROPOSAL_DENIAL, ["EDIT_VENUE_PROPOSALS", "EDIT_VENUE_INFO"])
@@ -61,11 +63,14 @@ class QuoteProposalUseCase {
             : await this.authorizer.assert(params.userId, params.venueId, undefined, [
                 "VIEW_VENUE_PROPOSALS", "EDIT_VENUE_INFO", "EDIT_VENUE_PROPOSALS",
             ]));
+        const rental = await resolveRental(venue, params.type, { startDate, endDate, nights }, params.rentalCategoryId, !forOption);
         if (params.type === "BARTER") {
             return this.respond(BARTER_QUOTE);
         }
 
-        const services = await this.serviceRepository.listForQuote(venue.id, params.serviceIds);
+        const services = retainedServiceIds
+            ? await this.serviceRepository.listForQuote(venue.id, params.serviceIds, retainedServiceIds)
+            : await this.serviceRepository.listForQuote(venue.id, params.serviceIds);
         const hoursByServiceId = serviceHoursMap(params.serviceHours);
         assertChosenServiceHours(params.serviceIds, services, hoursByServiceId, calcEventDuration(startDate, endDate));
         const serviceLines = quoteServiceLines({
@@ -78,21 +83,24 @@ class QuoteProposalUseCase {
             hoursByServiceId,
             courtesyByServiceId: serviceCourtesyMap(params.serviceCourtesy),
             negotiatedPrices: params.negotiatedServicePrices,
+            attendance: params.serviceAttendance,
+            addOns: params.serviceAddOns,
         }).map((line) => ({
             ...line,
             name: services.find((service) => service.id === line.serviceId)?.name?.trim() || "Serviço",
         }));
         const totalAmountService = sumServiceQuote(serviceLines);
 
-        if (params.manualSubtotalCents === undefined && nights === undefined && venue.pricingModel !== "PER_PERSON" && venue.pricingModel !== "PER_PERSON_HOUR") {
+        if (!rental && params.manualSubtotalCents === undefined && nights === undefined && venue.pricingModel !== "PER_PERSON" && venue.pricingModel !== "PER_PERSON_HOUR") {
             throw new HttpBadRequestError(NO_QUOTE_MESSAGE);
         }
 
-        const adjusted = await adjustVenueUnitPrice(venue, startDate, {
+        const categoryAmounts = await quoteRental(rental, { ...params, services: totalAmountService });
+        const adjusted = categoryAmounts ? null : await adjustVenueUnitPrice(venue, startDate, {
             proposalRepository: this.proposalRepository,
             goalRepository: this.goalRepository,
         });
-        const amounts = adjusted && calcProposalAmounts({
+        const amounts = categoryAmounts ?? (adjusted && calcProposalAmounts({
             venue,
             unitPrice: adjusted.unitPrice,
             hasMonthlyRevenue: adjusted.hasMonthlyRevenue,
@@ -106,7 +114,8 @@ class QuoteProposalUseCase {
             extraHourPriceCents: params.extraHourPriceCents,
             guestNumber: params.guestNumber,
             services: totalAmountService,
-        });
+        }));
+        const rentalPricing = rentalWrite(rental, params, amounts?.basePrice, categoryAmounts?.rentalPricing).rentalPricing;
         if (params.manualSubtotalCents !== undefined) {
             const extraCents = Math.round((amounts ? amounts.extraHoursQty * amounts.extraHourPrice : 0) * 100);
             const baseCents = params.manualSubtotalCents - Math.round(totalAmountService * 100) - extraCents;
@@ -119,6 +128,7 @@ class QuoteProposalUseCase {
                 totalAmount: params.manualSubtotalCents / 100,
                 minimumApplied: false,
                 totalAmountService,
+                ...(rentalPricing ? { rentalPricing: negotiatedRental(rentalPricing, baseCents / 100) } : {}),
                 ...(includeServiceLines ? { serviceLines } : {}),
             });
         }
@@ -129,6 +139,7 @@ class QuoteProposalUseCase {
         return this.respond({
             ...amounts,
             totalAmountService,
+            ...(rentalPricing ? { rentalPricing } : {}),
             ...(includeServiceLines ? { serviceLines } : {}),
             ...(params.exemptGuestCount === undefined && params.halfGuestCount === undefined ? {} : {
                 guestNumber: params.guestNumber,

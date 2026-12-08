@@ -1,9 +1,13 @@
 import { z } from "zod";
+import type { RentalPricingSnapshot } from "../../use-cases/proposal/rental-pricing";
+import { serviceAddOnSchema } from "./service-composition-schema";
+import { serviceGallerySchema } from "../services/service-menu-schema";
 import { optionalProposalEmail } from "./proposal-email-schema";
 import { EVENT_CATEGORIES } from "../../functions/event-category";
 
 export const updateProposalInDbParam = z.object({
     proposalId: z.string(),
+    expectedUpdatedAt: z.date().optional(),
     data: z.object({
         completeClientName: z.string().optional(),
         completeCompanyName: z.string().optional(),
@@ -14,6 +18,8 @@ export const updateProposalInDbParam = z.object({
         whatsapp: z.string().optional(),
         approved: z.boolean().optional(),
         basePrice: z.number().optional(),
+        rentalCategoryId: z.string().optional(),
+        rentalPricing: z.custom<RentalPricingSnapshot>().optional(),
         amountPaid: z.number().optional(),
         guestNumber: z.number().optional(),
         totalAmount: z.number().optional(),
@@ -36,6 +42,15 @@ export const updateProposalInDbParam = z.object({
             unitPrice: z.number(),
             quantity: z.number(),
             courtesyQuantity: z.number().optional(),
+            halfQuantity: z.number().optional(),
+            manualAttendance: z.boolean().optional(),
+            addOns: serviceAddOnSchema.optional(),
+            gallery: serviceGallerySchema.optional(),
+            serviceName: z.string().optional(),
+            menu: z.array(z.object({
+                name: z.string(),
+                items: z.array(z.object({ name: z.string(), description: z.string().optional() })),
+            })).optional(),
             amount: z.number(),
         })).optional(),
         type: z.enum(["PRODUCTION", "BARTER", "OTHER", "EVENT", "OVERNIGHT"]).optional(),

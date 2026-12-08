@@ -1,68 +1,78 @@
-import { PrismaClient, DateEvent, User } from "@prisma/client";
+import { Prisma, PrismaClient, DateEvent, DateEventType } from "@prisma/client";
+import { HttpBadRequestError } from "../../errors/errors-type/htttp-bad-request-error";
+import { HttDateEventAvailableError } from "../../errors/errors-type/http-date-not-available-error";
+import { assertProposalOptionClosure } from "../../functions/assert-proposal-option-closure";
 import { CreateDateEventDbSchema } from "../../zod/dataEvent/create-date-event-db-schema";
-import { DateEventRepositoryInterface, OccupancyReportRow, OccupancyRowsQuery, ValidateDateParam, VisitStudyVisitRow, VisitStudyVisitsQuery } from "../interface/data-event-repository-interface";
+import { DateEventListDetails, DateEventRepositoryInterface, OccupancyReportRow, OccupancyRowsQuery, ValidateDateParam, VisitStudyVisitRow, VisitStudyVisitsQuery } from "../interface/data-event-repository-interface";
 import { ListDateEventRequestQuerySchema } from "../../zod/dataEvent/list-date-event-query-schema";
 import { UpdateDateEventDbSchema } from "../../zod/dataEvent/update-date-event-db-schema";
+
+const closingTypes: DateEventType[] = ["EVENT", "PRODUCTION", "BARTER", "OVERNIGHT"];
 
 export class PrismaDateEventRepository implements DateEventRepositoryInterface {
 
   constructor(private readonly prisma: PrismaClient) { }
 
-  async create(params: CreateDateEventDbSchema): Promise<DateEvent | null> {
-    const { data, venueId, proposalId, userId, username } = params
-    const newDateEvent = await this.prisma.dateEvent.create({
-      data: {
-        venue: {
-          connect: {
-            id: venueId
-          }
-        },
-        ...(proposalId && {
-          proposal: {
-            connect: {
-              id: proposalId
-            }
-          }
-        })
-        ,
-        ...data
+  async create({ data, venueId, proposalId }: CreateDateEventDbSchema): Promise<DateEvent | null> {
+    return this.prisma.$transaction(async (db) => {
+      await db.$queryRaw`SELECT id FROM venue WHERE id = ${venueId} FOR UPDATE`;
+      await this.assertAvailable(db, { venueId, startDate: data.startDate, endDate: data.endDate });
+      if (proposalId && data.type !== "VISIT") await this.checkProposal(db, proposalId, venueId, data);
+      const event = await db.dateEvent.create({ data: { ...data, venueId, proposalId } });
+      if (proposalId && closingTypes.includes(data.type)) {
+        await db.proposal.update({ where: { id: proposalId }, data: { approved: true } });
       }
-    })
-
-    if (data.type === "EVENT" || data.type === "PRODUCTION" || data.type === "BARTER" && proposalId) {
-      await this.prisma.proposal.update({
-        where: {
-          id: proposalId
-        },
-        data: {
-          approved: true
-        }
-      })
-    }
-
-    return newDateEvent
+      return event;
+    });
   }
 
-  async checkAvailability({ endDate, startDate, venueId,dataeEventId }: ValidateDateParam): Promise<DateEvent | null> {
-    return await this.prisma.dateEvent.findFirst({
+  checkAvailability(params: ValidateDateParam): Promise<DateEvent | null> {
+    return this.findOverlap(this.prisma, params);
+  }
+
+  private async assertAvailable(db: Prisma.TransactionClient, period: ValidateDateParam) {
+    if (!(period.endDate > period.startDate)) throw new HttpBadRequestError("O fim deve ser posterior ao início.");
+    if (await this.findOverlap(db, period)) throw new HttDateEventAvailableError();
+  }
+
+  private async checkProposal(db: Prisma.TransactionClient, proposalId: string, venueId: string,
+    { startDate, endDate, type }: Pick<DateEvent, "startDate" | "endDate" | "type">) {
+    await db.$queryRaw`SELECT id FROM proposal WHERE id = ${proposalId} AND venueId = ${venueId} FOR UPDATE`;
+    const proposal = await db.proposal.findFirst({ where: { id: proposalId, venueId }, include: { optionSet: true } });
+    if (!proposal) throw new HttpBadRequestError("O orçamento pertence a outro espaço ou não está disponível.");
+    assertProposalOptionClosure(proposal, { venueId, startDate, endDate });
+    if (proposal.rentalCategoryId && (+proposal.startDate !== +startDate || +proposal.endDate !== +endDate)) {
+      throw new HttpBadRequestError("O período da reserva precisa corresponder ao orçamento.");
+    }
+    if (proposal.rentalCategoryId && closingTypes.includes(type) && proposal.type !== type) {
+      throw new HttpBadRequestError("Use o tipo de agendamento da categoria do orçamento.");
+    }
+  }
+
+  private findOverlap(db: Prisma.TransactionClient, { endDate, startDate, venueId, dataeEventId }: ValidateDateParam) {
+    return db.dateEvent.findFirst({
       where: {
-        venueId: venueId,
-        endDate: { gte: startDate }, // Verifica se a data de fim é maior ou igual à data de início
-        startDate: { lte: endDate },
-        NOT: {
-          id: dataeEventId, 
-        }, 
+        venueId,
+        endDate: { gt: startDate },
+        startDate: { lt: endDate },
+        ...(dataeEventId ? { id: { not: dataeEventId } } : {}),
       },
     });
   }
 
   async delete(reference: string): Promise<DateEvent | null> {
-    const response = await this.prisma.dateEvent.delete({
-      where: {
-        id: reference
+    const { venueId } = await this.prisma.dateEvent.findUniqueOrThrow({ where: { id: reference }, select: { venueId: true } });
+    return this.prisma.$transaction(async (db) => {
+      await db.$queryRaw`SELECT id FROM venue WHERE id = ${venueId} FOR UPDATE`;
+      const event = await db.dateEvent.delete({ where: { id: reference } });
+      if (event.proposalId && closingTypes.includes(event.type)) {
+        const other = await db.dateEvent.findFirst({
+          where: { venueId, proposalId: event.proposalId, type: { in: closingTypes } }, select: { id: true },
+        });
+        if (!other) await db.proposal.update({ where: { id: event.proposalId }, data: { approved: false } });
       }
-    })
-    return response
+      return event;
+    });
   }
 
   async getById(param: string): Promise<DateEvent | null> {
@@ -74,18 +84,29 @@ export class PrismaDateEventRepository implements DateEventRepositoryInterface {
   }
 
   async update({ data, dateEventId }: UpdateDateEventDbSchema): Promise<DateEvent | null> {
-    return await this.prisma.dateEvent.update({
-      where: {
-        id: dateEventId
-      },
-      data: {
-        ...data
+    if (!data.startDate && !data.endDate && !data.type) {
+      return this.prisma.dateEvent.update({ where: { id: dateEventId }, data });
+    }
+    const { venueId } = await this.prisma.dateEvent.findUniqueOrThrow({ where: { id: dateEventId }, select: { venueId: true } });
+    return this.prisma.$transaction(async (db) => {
+      await db.$queryRaw`SELECT id FROM venue WHERE id = ${venueId} FOR UPDATE`;
+      const current = await db.dateEvent.findUniqueOrThrow({ where: { id: dateEventId } });
+      const startDate = data.startDate ?? current.startDate;
+      const endDate = data.endDate ?? current.endDate;
+      await this.assertAvailable(db, { venueId, startDate, endDate, dataeEventId: dateEventId });
+      if (current.proposalId && (data.type ?? current.type) !== "VISIT") {
+        await this.checkProposal(db, current.proposalId, venueId, { startDate, endDate, type: data.type ?? current.type });
       }
-    })
+      return db.dateEvent.update({ where: { id: dateEventId }, data });
+    });
   }
 
-  async list({ venueId, proposalId }: ListDateEventRequestQuerySchema): Promise<DateEvent[] | null> {
-    return await this.prisma.dateEvent.findMany({
+  async list({ venueId, proposalId }: ListDateEventRequestQuerySchema, details?: DateEventListDetails) {
+    const canViewProposal = details?.canViewProposal ?? false;
+    const canViewPersonalInfo = details?.canViewPersonalInfo ?? false;
+    const canViewPhone = canViewPersonalInfo || (details?.canMessage ?? false);
+    const canEditProposalDates = details?.canEditProposalDates ?? false;
+    const events = await this.prisma.dateEvent.findMany({
       where: {
         ...(venueId && {
           venueId,
@@ -94,17 +115,46 @@ export class PrismaDateEventRepository implements DateEventRepositoryInterface {
           proposalId,
         }),
       },
-      include:{
-        proposal:{
-          select:{
-            guestNumber: true
-          }
-        }
+      include: {
+        proposal: {
+          select: {
+            guestNumber: true,
+            venueId: !!details,
+            publicCode: canViewProposal,
+            completeClientName: canViewPersonalInfo,
+            completeCompanyName: canViewPersonalInfo,
+            eventCategory: canViewProposal,
+            approved: canViewProposal,
+            description: canViewProposal,
+            email: canViewPersonalInfo,
+            whatsapp: canViewPhone,
+            rentalCategoryId: canEditProposalDates,
+            optionSet: canEditProposalDates ? { select: { publishedRevision: true } } : false,
+          },
+        },
       },
-      orderBy:{
-        startDate: "asc"
-      }
-    })
+      orderBy: { startDate: "asc" },
+    });
+
+    if (!details) return events;
+
+    return events.map((event) => {
+      if (!event.proposal || event.proposal.venueId !== event.venueId) return { ...event, proposal: null };
+
+      const { venueId, email, whatsapp, rentalCategoryId, optionSet, ...proposal } = event.proposal;
+      const visit = event.type === "VISIT";
+      return {
+        ...event,
+        proposal: {
+          ...proposal,
+          ...(visit && canViewPersonalInfo && { email }),
+          ...(visit && canViewPhone && { whatsapp }),
+          ...(canEditProposalDates && {
+            canReschedule: visit || (event.type !== "PROPOSAL" && !rentalCategoryId && !optionSet?.publishedRevision),
+          }),
+        },
+      };
+    });
   }
 
   async occupancyRows({ venueId, types, range }: OccupancyRowsQuery): Promise<OccupancyReportRow[]> {

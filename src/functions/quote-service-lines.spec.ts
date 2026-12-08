@@ -25,6 +25,42 @@ function quote(overrides: Partial<Parameters<typeof quoteServiceLines>[0]> = {})
 }
 
 describe("quoteServiceLines", () => {
+    it("calcula atendimento, meias e cortesias por serviço em centavos", () => {
+        const lines = quote({
+            guestNumber: 100,
+            serviceIds: ["buffet", "bar"],
+            services: [
+                { id: "buffet", venueId: "venue-a", price: 120, pricingType: "PER_PERSON" },
+                { id: "bar", venueId: "venue-a", price: 90, pricingType: "PER_PERSON" },
+            ],
+            attendance: [{ serviceId: "buffet", half: 15 }, { serviceId: "bar", attended: 70, half: 0 }],
+            courtesyByServiceId: { buffet: 5, bar: 10 },
+        });
+        expect(lines).toMatchObject([
+            { quantity: 100, halfQuantity: 15, courtesyQuantity: 5, amount: 10500 },
+            { quantity: 70, halfQuantity: 0, courtesyQuantity: 10, amount: 5400 },
+        ]);
+    });
+
+    it("rejeita meias e cortesias que excedem o atendimento", () => {
+        expect(() => quote({
+            services: [{ id: "svc", venueId: "venue-a", price: 9.99, pricingType: "PER_PERSON" }],
+            attendance: [{ serviceId: "svc", attended: 3, half: 2 }],
+            courtesyByServiceId: { svc: 2 },
+        })).toThrow(HttpBadRequestError);
+    });
+
+    it("soma adicionais de valor fixo e por pessoa apenas uma vez", () => {
+        const [line] = quote({
+            services: [{ id: "svc", venueId: "venue-a", price: 100, pricingType: "PER_PERSON" }],
+            attendance: [{ serviceId: "svc", attended: 60, half: 2 }],
+            addOns: { svc: [
+                { name: "Estação", pricingType: "FIXED", quantity: 1, unitPriceCents: 80000 },
+                { name: "Sobremesa", pricingType: "PER_PERSON", quantity: 15, unitPriceCents: 500 },
+            ] },
+        });
+        expect(line.amount).toBe(6775);
+    });
     it("fixo cobra o unitario uma vez", () => {
         const lines = quote();
         expect(lines).toEqual([{

@@ -12,7 +12,7 @@ export function getWeekdayPricingFactory() {
             { getById: ({ venueId }) => prismaClient.venue.findUnique({
                 where: { id: venueId },
                 select: {
-                    organizationId: true, createdAt: true, pricingModel: true,
+                    organizationId: true, createdAt: true, pricingModel: true, legacyRentalCategoryId: true,
                     pricePerDay: true, pricePerPerson: true, pricePerPersonDay: true, pricePerPersonHour: true,
                 },
             }) },

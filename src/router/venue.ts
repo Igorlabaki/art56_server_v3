@@ -1,4 +1,5 @@
 import { Router } from "express"
+import { rentalCategoryRoutes } from "./rental-categories";
 import { ensureAuthenticate } from "../middleware/ensureAuthenticate";
 import { listVenueFactory } from "../use-cases/venue/list-venue/factory-list-venue";
 import { deleteVenueFactory } from "../use-cases/venue/delete-venue/factory-delete-venue";
@@ -32,7 +33,13 @@ import { chooseVenueImageFactory } from "../use-cases/venue/choose-venue-image/f
 import { deleteVenueDomainFactory, getVenueDomainFactory, resolveVenueDomainFactory, saveVenueDomainFactory, verifyVenueDomainFactory } from "../use-cases/venue/venue-domain/factory-venue-domain";
 
 
+import { scheduleOpportunitiesController } from "../use-cases/venue/schedule-opportunities/schedule-opportunities-controller";
+
 const venueRoutes = Router()
+venueRoutes.get("/:venueId/schedule/opportunities", ensureAuthenticate, async (req, res) => {
+    await scheduleOpportunitiesController(req, res);
+});
+venueRoutes.use(rentalCategoryRoutes);
 
 venueRoutes.get("/domain/resolve", async (req, res) => {
     const controller = resolveVenueDomainFactory();

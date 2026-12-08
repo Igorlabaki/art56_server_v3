@@ -30,8 +30,8 @@ class CreateDateEventUseCase {
 
         const isNotAvailable = await this.dateEventRepository.checkAvailability({
             venueId,
-            endDate: startDate,
-            startDate: endDate,
+            endDate,
+            startDate,
         });
 
         if (isNotAvailable) {
@@ -67,15 +67,6 @@ class CreateDateEventUseCase {
             ]
 
             const typeNotification = types.find((item: { display: string, data: string }) => { return item.data === data.type })
-
-            if(typeNotification?.data === "EVENT" || typeNotification?.data === "PRODUCTION" || typeNotification?.data === "BARTER" ){
-                await this.proposalRepository.update({
-                    proposalId,
-                    data:{
-                        approved: true
-                    }
-                });
-            }
 
             await this.historyRepository.create({
                 userId: userId,

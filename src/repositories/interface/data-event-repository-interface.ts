@@ -38,13 +38,20 @@ export interface VisitStudyVisitRow {
   startDate: Date;
 }
 
+export interface DateEventListDetails {
+  canViewProposal: boolean;
+  canViewPersonalInfo: boolean;
+  canMessage: boolean;
+  canEditProposalDates: boolean;
+}
+
 export interface DateEventRepositoryInterface {
   delete: (params: string) => Promise<DateEvent | null>
   getById: (params: string) => Promise<DateEvent | null>
   update: (params: UpdateDateEventDbSchema) => Promise<DateEvent | null> 
   create: (params: CreateDateEventDbSchema) => Promise<DateEvent | null>
   checkAvailability: (reference: ValidateDateParam) => Promise<DateEvent | null>;
-  list: (query: ListDateEventRequestQuerySchema) => Promise<DateEvent[]  | null>
+  list: (query: ListDateEventRequestQuerySchema, details?: DateEventListDetails) => Promise<DateEvent[] | null>
   occupancyRows: (query: OccupancyRowsQuery) => Promise<OccupancyReportRow[]>
   visitStudyVisits: (query: VisitStudyVisitsQuery) => Promise<VisitStudyVisitRow[]>
 }

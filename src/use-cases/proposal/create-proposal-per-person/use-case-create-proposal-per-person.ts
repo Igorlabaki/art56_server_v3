@@ -22,6 +22,7 @@ import { applyProposalDiscount, discountPercentValue, NO_DISCOUNT } from "../../
 import { HttpForbiddenError } from "../../../errors/errors-type/http-forbidden-error";
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
 import { NO_QUOTE_MESSAGE } from "../quote-proposal/use-case-quote-proposal";
+import { authorizeRentalCreation, negotiatedRental, quoteRental, rentalUnit, rentalWrite, resolveRental } from "../rental-pricing";
 
 class CreateProposalPerPersonUseCase {
     constructor(
@@ -38,8 +39,7 @@ class CreateProposalPerPersonUseCase {
     async execute(params: CreateProposalPerPersonRequestParamsSchema, authUserId: string | null = null) {
         let createProposalPerPersonInDb: CreateProposalInDbParams;
         console.log("cheguei no usecase")
-        const { date, endHour, startHour, totalAmountInput, serviceIds, serviceHours, serviceCourtesy, guestNumber, userId, eventCategory, discountPercent, exemptGuestCount, halfGuestCount, extraHourCourtesyQuantity, extraHourPriceCents, negotiatedServicePrices, ...fields } = params
-        const rest = { ...fields, eventCategory: resolveEventCategory(params.type, eventCategory), exemptGuestCount: exemptGuestCount || undefined, halfGuestCount: halfGuestCount || undefined, extraHourCourtesyQuantity: extraHourCourtesyQuantity || undefined, extraHourPriceCents }
+        const { date, endHour, startHour, totalAmountInput, serviceIds, serviceHours, serviceCourtesy, guestNumber, userId, eventCategory, discountPercent, exemptGuestCount, halfGuestCount, extraHourCourtesyQuantity, extraHourPriceCents, negotiatedServicePrices, rentalCategoryId, ...fields } = params
 
         const courtesyByServiceId = serviceCourtesyMap(serviceCourtesy)
         await assertCourtesyAllowed(this.courtesyAuthorizer, authUserId, params.venueId, courtesyByServiceId)
@@ -51,6 +51,7 @@ class CreateProposalPerPersonUseCase {
         const hoursByServiceId = serviceHoursMap(serviceHours)
         assertChosenServiceHours(serviceIds, quotedServices, hoursByServiceId, calcEventDuration(quotedDates.startDate, quotedDates.endDate))
         const serviceLines = quoteServiceLines({
+            copyComposition: true,
             venueId: params.venueId,
             serviceIds,
             services: quotedServices,
@@ -64,15 +65,19 @@ class CreateProposalPerPersonUseCase {
         const totalAmountService = sumServiceQuote(serviceLines)
         const totalAmountInputFormated = totalAmountInput ? Number(totalAmountInput) : 0
         const venue = await this.venueRepository.getById({ venueId: params.venueId }) as Venue & { seasonalFee: SeasonalFee[] } & { Payment: Payment[] };
-        console.log("venue", venue)
         if (!venue) {
             throw new HttpResourceNotFoundError("Locacao")
         }
+        const rental = await resolveRental(venue, params.type, quotedDates, rentalCategoryId, true);
+        await authorizeRentalCreation(venue, rentalCategoryId, totalAmountInputFormated, authUserId, this.courtesyAuthorizer, Boolean(rental && !rentalCategoryId));
+        const quantity = { guestNumber: Number(guestNumber), exemptGuestCount, halfGuestCount };
+        const rest = { ...fields, ...rentalWrite(rental, quantity), eventCategory: resolveEventCategory(params.type, eventCategory), exemptGuestCount: exemptGuestCount || undefined, halfGuestCount: halfGuestCount || undefined, extraHourCourtesyQuantity: extraHourCourtesyQuantity || undefined, extraHourPriceCents };
 
         if (exemptGuestCount || halfGuestCount || extraHourCourtesyQuantity || extraHourPriceCents || negotiatedServicePrices?.length) {
             if (!this.courtesyAuthorizer) throw new HttpForbiddenError(COURTESY_DENIAL.message);
             await this.courtesyAuthorizer.assert(authUserId ?? undefined, venue.id, COURTESY_DENIAL);
-            validateGuestSplit(exemptGuestCount ?? 0, halfGuestCount ?? 0, Number(guestNumber), venue.pricingModel);
+            const unit = rentalUnit(rental) ?? venue.pricingModel;
+            if (unit !== "PER_HOUR") validateGuestSplit(exemptGuestCount ?? 0, halfGuestCount ?? 0, Number(guestNumber), unit);
             if (params.type === "BARTER") throw new HttpBadRequestError("Permutas não têm convidados pagantes.");
         }
 
@@ -139,19 +144,22 @@ class CreateProposalPerPersonUseCase {
             return formatedResponse
         }
 
-        const hasCatalogPrice =
+        const categoryAmounts = await quoteRental(rental, {
+            ...quantity, services: totalAmountService, extraHourCourtesyQuantity, extraHourPriceCents,
+        });
+        const hasCatalogPrice = categoryAmounts ||
             (venue.pricingModel === "PER_PERSON" && venue.pricePerPerson) ||
             (venue.pricingModel === "PER_PERSON_HOUR" && venue.pricePerPersonHour);
 
         if ((percent > 0 || exemptGuestCount || halfGuestCount || extraHourCourtesyQuantity || extraHourPriceCents) && !hasCatalogPrice) throw new HttpBadRequestError(NO_QUOTE_MESSAGE);
 
-        if ((percent > 0 || Number(totalAmountInputFormated) === 0 || Boolean(extraHourCourtesyQuantity || extraHourPriceCents)) && hasCatalogPrice) {
+        if (categoryAmounts || ((percent > 0 || Number(totalAmountInputFormated) === 0 || Boolean(extraHourCourtesyQuantity || extraHourPriceCents)) && hasCatalogPrice)) {
             const { endDate, startDate } = transformDate({ date, endHour, startHour });
-            const adjusted = await adjustVenueUnitPrice(venue, startDate, {
+            const adjusted = categoryAmounts ? null : await adjustVenueUnitPrice(venue, startDate, {
                 proposalRepository: this.proposalRepository,
                 goalRepository: this.goalRepository,
             });
-            const amounts = adjusted && calcProposalAmounts({
+            const amounts = categoryAmounts ?? (adjusted && calcProposalAmounts({
                 venue,
                 unitPrice: adjusted.unitPrice,
                 hasMonthlyRevenue: adjusted.hasMonthlyRevenue,
@@ -163,14 +171,19 @@ class CreateProposalPerPersonUseCase {
                 halfGuestCount,
                 extraHourCourtesyQuantity,
                 extraHourPriceCents,
-            });
+            }));
             if (!amounts) throw Error("Erro ao calcular o orcamento");
+            const manual = Boolean(categoryAmounts && totalAmountInputFormated && !percent && totalAmountInputFormated !== categoryAmounts.totalAmount);
+            const basePrice = manual ? Math.round((totalAmountInputFormated - totalAmountService) * 100) / 100 : amounts.basePrice;
+            if (manual && basePrice < 0) throw new HttpBadRequestError("O valor negociado precisa cobrir os serviços.");
+            const pricing = manual ? negotiatedRental(categoryAmounts?.rentalPricing, basePrice) : categoryAmounts?.rentalPricing;
 
             const newProposal = await this.proposalRepository.createPerPerson({
                 ...rest,
+                ...rentalWrite(rental, quantity, basePrice, pricing),
                 endDate,
                 startDate,
-                basePrice: amounts.basePrice,
+                basePrice,
                 serviceIds,
                 serviceLines,
                 ...applyProposalDiscount(percent || !totalAmountInputFormated ? amounts.totalAmount : totalAmountInputFormated, percent),

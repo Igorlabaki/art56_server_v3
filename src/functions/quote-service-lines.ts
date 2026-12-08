@@ -1,4 +1,8 @@
 import type { NegotiatedServicePrice } from "../zod/proposal/negotiated-prices-schema";
+import type { Prisma } from "@prisma/client";
+import { serviceAddOnSchema } from "../zod/proposal/service-composition-schema";
+import type { z } from "zod";
+import { serviceGallerySchema, serviceMenuSchema } from "../zod/services/service-menu-schema";
 import { calcEventDuration } from "./calc-event-duration";
 import { HttpBadRequestError } from "../errors/errors-type/htttp-bad-request-error";
 
@@ -10,6 +14,8 @@ export interface ServiceForQuote {
     price: number;
     pricingType: ServicePricingType;
     name?: string;
+    menu?: Prisma.JsonValue;
+    gallery?: Prisma.JsonValue;
 }
 
 export interface ServiceQuoteLine {
@@ -18,6 +24,12 @@ export interface ServiceQuoteLine {
     unitPrice: number;
     quantity: number;
     courtesyQuantity: number;
+    halfQuantity?: number;
+    manualAttendance?: boolean;
+    menu?: z.infer<typeof serviceMenuSchema>;
+    gallery?: z.infer<typeof serviceGallerySchema>;
+    serviceName?: string;
+    addOns?: z.infer<typeof serviceAddOnSchema>;
     amount: number;
     negotiatedPrice?: boolean;
     name?: string;
@@ -47,10 +59,18 @@ export function quoteServiceLines(input: {
     courtesyByServiceId?: Record<string, number>;
     courtesyMode?: CourtesyMode;
     negotiatedPrices?: NegotiatedServicePrice[];
+    attendance?: { serviceId: string; attended?: number; half: number }[];
+    addOns?: Record<string, z.infer<typeof serviceAddOnSchema>>;
+    copyComposition?: boolean;
 }): ServiceQuoteLine[] {
     const byId = new Map(input.services.map((service) => [service.id, service]));
     const hours = calcEventDuration(input.startDate, input.endDate);
     const seen = new Set<string>();
+    const attendance = new Map(input.attendance?.map((entry) => [entry.serviceId, entry]));
+    if (attendance.size !== (input.attendance?.length ?? 0) ||
+        [...attendance.keys()].some((id) => !input.serviceIds.includes(id) || byId.get(id)?.pricingType !== "PER_PERSON")) {
+        throw new HttpBadRequestError("Revise a quantidade atendida dos serviços por pessoa.");
+    }
     const overrides = new Map<string, NegotiatedServicePrice>();
     for (const price of input.negotiatedPrices ?? []) {
         const service = byId.get(price.serviceId);
@@ -75,7 +95,13 @@ export function quoteServiceLines(input: {
             throw new HttpBadRequestError("Preco do servico nao pode ser negativo");
         }
 
-        const quantity = quantityFor(service, hours, input.guestNumber, input.hoursByServiceId);
+        const attendanceEntry = attendance.get(serviceId);
+        const quantity = attendanceEntry?.attended ?? quantityFor(service, hours, input.guestNumber, input.hoursByServiceId);
+        const halfQuantity = attendanceEntry?.half ?? 0;
+        if (attendanceEntry && (!Number.isSafeInteger(quantity) || quantity < 0 || quantity > input.guestNumber ||
+            !Number.isSafeInteger(halfQuantity) || halfQuantity < 0 || halfQuantity > quantity)) {
+            throw new HttpBadRequestError("Revise o atendimento e as meias deste serviço.");
+        }
         const courtesyQuantity = courtesyFor(
             service.id,
             quantity,
@@ -84,6 +110,22 @@ export function quoteServiceLines(input: {
         );
         const negotiated = overrides.get(serviceId);
         const unitPrice = negotiated ? negotiated.unitPriceCents / 100 : service.price;
+        if (halfQuantity + courtesyQuantity > quantity) {
+            throw new HttpBadRequestError("Meias e cortesias não podem ultrapassar a quantidade atendida.");
+        }
+        const unitCents = Math.round(unitPrice * 100);
+        const addOns = input.addOns?.[serviceId];
+        if (addOns?.some((item) => item.pricingType === "FIXED" ? item.quantity !== 1 : item.quantity > input.guestNumber)) {
+            throw new HttpBadRequestError("Confira a quantidade cobrada dos adicionais.");
+        }
+        const baseAmount = attendanceEntry
+            ? (unitCents * (quantity - courtesyQuantity - halfQuantity) + Math.round(unitCents * halfQuantity / 2)) / 100
+            : unitPrice * (quantity - courtesyQuantity);
+        const amount = addOns?.length
+            ? (Math.round(baseAmount * 100) + addOns.reduce((total, item) => total + item.unitPriceCents * item.quantity, 0)) / 100
+            : baseAmount;
+        const menu = input.copyComposition ? serviceMenuSchema.safeParse(service.menu) : undefined;
+        const gallery = input.copyComposition ? serviceGallerySchema.safeParse(service.gallery) : undefined;
         return {
             serviceId: service.id,
             pricingType: service.pricingType,
@@ -91,7 +133,12 @@ export function quoteServiceLines(input: {
             ...(negotiated ? { negotiatedPrice: true } : {}),
             quantity,
             courtesyQuantity,
-            amount: unitPrice * (quantity - courtesyQuantity),
+            ...(attendanceEntry ? { halfQuantity, manualAttendance: attendanceEntry.attended !== undefined } : {}),
+            ...(addOns ? { addOns } : {}),
+            ...(menu?.success ? { menu: menu.data } : {}),
+            ...(gallery?.success ? { gallery: gallery.data.filter((entry) => entry.isPublic) } : {}),
+            ...((menu?.success || gallery?.success) && service.name ? { serviceName: service.name } : {}),
+            amount,
         };
     });
 }
@@ -102,6 +149,26 @@ export function storedNegotiatedPrices(lines: Array<{ serviceId: string; negotia
             (line.pricingType !== "FIXED" && line.pricingType !== "PER_HOUR" && line.pricingType !== "PER_PERSON")) return [];
         return [{ serviceId: line.serviceId, pricingType: line.pricingType, unitPriceCents: Math.round(line.unitPrice * 100) }];
     });
+}
+
+export function storedServiceAttendance(lines: Array<{
+    serviceId: string;
+    quantity?: number | null;
+    halfQuantity?: number | null;
+    manualAttendance?: boolean | null;
+}>) {
+    return lines.flatMap((line) => line.halfQuantity == null ? [] : [{
+        serviceId: line.serviceId,
+        attended: line.manualAttendance ? line.quantity ?? undefined : undefined,
+        half: line.halfQuantity,
+    }]);
+}
+
+export function storedServiceAddOns(lines: Array<{ serviceId: string; addOns?: unknown }>) {
+    return Object.fromEntries(lines.flatMap((line) => {
+        const parsed = serviceAddOnSchema.safeParse(line.addOns);
+        return parsed.success ? [[line.serviceId, parsed.data] as const] : [];
+    }));
 }
 
 export function serviceCourtesyMap(entries?: unknown): Record<string, number> {

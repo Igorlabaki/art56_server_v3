@@ -1,0 +1,2 @@
+ALTER TABLE `service` ADD COLUMN `menu` JSON NULL;
+ALTER TABLE `proposalService` ADD COLUMN `menu` JSON NULL, ADD COLUMN `halfQuantity` INTEGER NULL;

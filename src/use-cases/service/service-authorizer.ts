@@ -36,4 +36,24 @@ export class ServiceAuthorizer {
             throw new HttpForbiddenError("Voce nao tem permissao de servicos neste espaco.");
         }
     }
+
+    async canView(userId: string | undefined, venueId: string) {
+        if (!userId) return false;
+
+        const venue = await this.venueRepository.getById({ venueId });
+        if (!venue) return false;
+
+        const link = await this.permissionRepository.getUserVenuePermission({
+            userId,
+            organizationId: venue.organizationId,
+            venueId,
+        });
+
+        const granted = (link?.permissions ?? "")
+            .split(",")
+            .map((item) => item.trim())
+            .filter(Boolean);
+
+        return granted.includes("VIEW_VENUE_SERVICES");
+    }
 }

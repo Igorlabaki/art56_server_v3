@@ -24,13 +24,13 @@ class RecalculatePublicProposalController {
             const body = recalculatePublicProposalBodySchema.parse(req.body);
             const result = await this.recalculatePublicProposalUseCase.execute({
                 proposalId,
-                date: body.date,
-                guestNumber: body.guestNumber,
-                hours: body.hours,
+                ...body,
             });
 
             const source = result.data as Record<string, unknown>;
             const data = Object.fromEntries(PUBLIC_DATA_KEYS.map((key) => [key, source[key]]));
+            if (source.rentalPricing) data.rentalPricing = source.rentalPricing;
+            if (source.reviewKey) data.reviewKey = source.reviewKey;
 
             return resp.status(200).json({
                 success: true,

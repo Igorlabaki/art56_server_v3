@@ -38,7 +38,7 @@ dateEventRoutes.post("/updateOverNight", async (req, res) => {
 // List
 dateEventRoutes.get("/list/:venueId?/:proposalId?", async (req, res) => {
     const controller = listDateEventFactory();  
-    await controller.handle(req, res);       
+    await controller.handle(req as unknown as AuthenticatedRequest, res);
 })
 
  // Delete

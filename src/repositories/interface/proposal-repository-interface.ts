@@ -1,6 +1,7 @@
 import { Person, Payment, Proposal, Service } from "@prisma/client";
 import { ResolvedVenueLink, VenueLinkRow } from "../../functions/venue-link";
 import { ServiceQuoteLine } from "../../functions/quote-service-lines";
+import type { RentalPricingSnapshot } from "../../use-cases/proposal/rental-pricing";
 import { EventCategory, EventCategoryCount } from "../../functions/event-category";
 import { MonthlyAverageProposal } from "../../functions/monthly-average-by-years";
 import { UpdateProposalInDbParam } from "../../zod/proposal/update-proposal-in-db-params-schema";
@@ -19,6 +20,8 @@ export interface CreateProposalInDbParams {
   basePrice: number
   type: ProposalType
   eventCategory?: EventCategory | null
+  rentalCategoryId?: string
+  rentalPricing?: RentalPricingSnapshot
   serviceIds?: string[] | []
   serviceLines?: ServiceQuoteLine[]
   description: string
@@ -39,7 +42,8 @@ export type ProposalWithRelations = Proposal & {
   optionSet?: { publishedRevision: number; selectedOptionId: string | null; draftOptionCount?: number } | null;
   payments: Payment[]; 
   personList: Person[];
-  proposalServices?: Pick<import("@prisma/client").ProposalService, "serviceId" | "unitPrice" | "pricingType" | "negotiatedPrice">[];
+  proposalServices?: (Pick<import("@prisma/client").ProposalService, "serviceId" | "unitPrice" | "pricingType" | "negotiatedPrice"> &
+    Partial<Pick<import("@prisma/client").ProposalService, "menu" | "gallery" | "serviceName" | "quantity" | "manualAttendance" | "halfQuantity" | "addOns" | "amount" | "courtesyQuantity">>)[];
 };
 
 export type ProposalListStatus = "ABERTO" | "FECHADO";

@@ -13,6 +13,8 @@ class GetVenueLinksController {
         try {
             const { venueId } = getVenuePresentationParamSchema.parse(req.params);
             const response = await this.useCase.execute(venueId, readOptionalUserId(req));
+            resp.vary("Authorization");
+            if (response.data.canReorder) resp.set("Cache-Control", "private, no-store");
             return resp.status(200).json(response);
         } catch (error) {
             const errorResponse = handleErrors(error);

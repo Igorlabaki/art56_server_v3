@@ -9,6 +9,7 @@ export const updateProposalPerDayRequestParams = z.object({
         completeClientName: z.string(),
         completeCompanyName: z.string().optional(),
         venueId: z.string(),
+        rentalCategoryId: z.string().uuid().optional(),
         endHour: z.string(),
         cpf: z.string().optional(),
         cnpj: z.string().optional(),
@@ -29,7 +30,7 @@ export const updateProposalPerDayRequestParams = z.object({
         })).max(100).optional(),
         serviceCourtesy: serviceCourtesySchema,
         adressComplement: z.string().optional(),
-        type: z.enum(["EVENT" , "OTHER" , "BARTER" , "PRODUCTION"]), 
+        type: z.enum(["EVENT", "OTHER", "BARTER", "PRODUCTION", "OVERNIGHT"]),
         eventCategory: z.enum(EVENT_CATEGORIES).nullable().optional(),
         trafficSource: z.enum(["AIRBNB" , "GOOGLE" , "INSTAGRAM" , "TIKTOK" , "OTHER" , "FRIEND" , "FACEBOOK"])
     })

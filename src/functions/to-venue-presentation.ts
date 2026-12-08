@@ -64,6 +64,8 @@ export type VenuePublicPresentationSource = {
         name: string;
         description: string | null;
         imageUrl: string | null;
+        menu?: unknown;
+        gallery?: unknown;
         price?: number;
         pricingType?: string;
         rpaRequired?: boolean;
@@ -105,6 +107,9 @@ export function toVenuePresentation(source: VenuePublicPresentationSource) {
             name: service.name,
             description: service.description,
             imageUrl: service.imageUrl,
+            ...(Array.isArray(service.menu) && service.menu.length ? { menu: service.menu } : {}),
+            ...(Array.isArray(service.gallery) && service.gallery.some((art) => art?.isPublic === true)
+                ? { gallery: service.gallery.filter((art) => art?.isPublic === true) } : {}),
         }));
 
     return {

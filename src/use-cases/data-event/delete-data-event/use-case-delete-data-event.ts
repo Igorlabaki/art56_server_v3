@@ -1,11 +1,9 @@
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error";
 import { DateEventRepositoryInterface } from "../../../repositories/interface/data-event-repository-interface";
-import { ProposalRepositoryInterface } from "../../../repositories/interface/proposal-repository-interface";
 
 class DeleteDateEventUseCase {
     constructor(
         private dateeventRepository: DateEventRepositoryInterface,
-        private proposalRepository: ProposalRepositoryInterface
     ) { }
 
     async execute(param: string) {
@@ -19,15 +17,6 @@ class DeleteDateEventUseCase {
         //
 
         const deletedDateEvent = await this.dateeventRepository.delete(param)
-
-        if (deletedDateEvent && deletedDateEvent.proposalId && deletedDateEvent?.type === "EVENT" || deletedDateEvent &&  deletedDateEvent.proposalId && deletedDateEvent?.type === "OVERNIGHT") {
-            await this.proposalRepository.update({
-                proposalId: deletedDateEvent.proposalId,
-                data: {
-                    approved: false
-                }
-            });
-        }
 
         const formatedResponse = {
             success: true,

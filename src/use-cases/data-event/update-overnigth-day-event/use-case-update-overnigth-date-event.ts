@@ -1,4 +1,4 @@
-import { formatWallClockDateBr } from "../../../functions/wall-clock-datetime";
+import { formatWallClockDateBr, wallClockDateIsoFromDate } from "../../../functions/wall-clock-datetime";
 import { transformDate } from "../../../functions/transform-date";
 import { HttpConflictError } from "../../../errors/errors-type/htttp-conflict-error";
 import { HttDateEventAvailableError } from "../../../errors/errors-type/http-date-not-available-error";
@@ -18,14 +18,17 @@ class UpdateOvernigthDateEventUseCase {
         const { userId, username, dateEventId,proposalId,venueId, data } = params
         const { startDay,endDay, endHour, startHour, ...rest } = data
 
-        const { startDate } = transformDate({ date: startDay, endHour: endHour, startHour: startHour, divisor: "/" })
-        const { endDate } = transformDate({ date: endDay, endHour: endHour, startHour: startHour, divisor: "/" })
+        const { startDate, endDate: sameDayEnd } = transformDate({ date: startDay, startHour, endHour });
+        const { startDate: explicitEnd } = transformDate({ date: endDay, startHour: endHour, endHour });
+        const endDate = wallClockDateIsoFromDate(startDate) === wallClockDateIsoFromDate(explicitEnd)
+            ? sameDayEnd
+            : explicitEnd;
 
 
         const isNotAvailable = await this.dateEventRepository.checkAvailability({
             venueId,
-            endDate: startDate,
-            startDate: endDate,
+            endDate,
+            startDate,
             dataeEventId: dateEventId
         });
 

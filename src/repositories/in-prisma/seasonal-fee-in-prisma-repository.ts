@@ -20,6 +20,7 @@ export class PrismaSeasonalFeeRepository implements SeasonalFeeRepositoryInterfa
     return await this.prisma.seasonalFee.delete({
       where: {
         id: reference,
+        rentalCategoryId: null,
       },
     });
   }
@@ -28,6 +29,7 @@ export class PrismaSeasonalFeeRepository implements SeasonalFeeRepositoryInterfa
     return await this.prisma.seasonalFee.findFirst({
       where: {
         id: reference,
+        rentalCategoryId: null,
       },
     });
   }
@@ -35,6 +37,7 @@ export class PrismaSeasonalFeeRepository implements SeasonalFeeRepositoryInterfa
   async getByTitle({venueId,title,seasonalFeeId}: {title: string, venueId: string, seasonalFeeId?: string}): Promise<SeasonalFee | null> {
     return await this.prisma.seasonalFee.findFirst({
       where: {
+        rentalCategoryId: null,
         AND: [
           { title },
           { venueId },
@@ -53,6 +56,7 @@ export class PrismaSeasonalFeeRepository implements SeasonalFeeRepositoryInterfa
     return await this.prisma.seasonalFee.update({
       where: {
         id: seasonalFeeId,
+        rentalCategoryId: null,
       },
       data: {
         ...data,
@@ -69,7 +73,8 @@ export class PrismaSeasonalFeeRepository implements SeasonalFeeRepositoryInterfa
           }
         }),
         type,
-        venueId
+        venueId,
+        rentalCategoryId: null,
       },
     });
   }

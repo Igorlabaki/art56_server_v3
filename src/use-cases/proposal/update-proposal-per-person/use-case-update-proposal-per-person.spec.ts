@@ -551,8 +551,8 @@ describe("UpdateProposalPerPersonUseCase", () => {
         const venue = { id: "venue-1", organizationId: "org-1" };
         const discountData = { guestNumber: "50", serviceIds: ["decor"] };
 
-        function discountUseCase() {
-            const { authorizer, assert } = courtesyAuthorizer(venue);
+        function discountUseCase(permissions?: string) {
+            const { authorizer, assert } = courtesyAuthorizer(venue, permissions);
             const withAuthorizer = new UpdateProposalPerPersonUseCase(
                 { getById: vi.fn() } as never,
                 venueRepository as never,
@@ -572,6 +572,38 @@ describe("UpdateProposalPerPersonUseCase", () => {
             hourlyVenue();
             proposalRepository.getById.mockResolvedValue({ id: "proposal-1", totalAmount: 5800, venueId: "venue-1" });
             serviceRepository.listForQuote.mockResolvedValue([{ id: "decor", venueId: "venue-1", price: 800, pricingType: "FIXED" }]);
+        });
+
+        it.each(["keep", "apply"] as const)("edita convidados e respeita a escolha %s", async action => {
+            const { exec, stored } = discountUseCase("EDIT_VENUE_INFO");
+            venueRepository.getById.mockResolvedValue({ ...venue, pricingModel: "PER_PERSON", pricePerPerson: 100,
+                standardEventDuration: 6, minimumPrice: null, seasonalFee: [] });
+            proposalRepository.getById.mockResolvedValue({ id: "proposal-1", venueId: venue.id, guestNumber: 12,
+                totalAmount: 1800, discountPercent: 10, discountAmount: 200 });
+            const { data } = updateProposalPerPersonRequestParams.parse({ proposalId: "proposal-1", data: {
+                ...baseData, guestNumber: "15", serviceIds: ["decor"], totalAmountInput: "1800",
+                priceDecision: { action, savedCents: 180000, proposedCents: 230000, manual: false },
+            } });
+            await exec(data, OWNER_ID);
+            expect(stored()).toMatchObject({ guestNumber: 15, ...(action === "keep"
+                ? { totalAmount: 1800, basePrice: 1200, discountAmount: 200, discountPercent: 10 }
+                : { totalAmount: 2300, basePrice: 1500, discountAmount: 0, discountPercent: 0 }) });
+            expect(stored()).not.toHaveProperty("priceDecision");
+        });
+
+        it("exige permissão de edição para manter o preço", async () => {
+            const { exec } = discountUseCase();
+            await expect(exec({ priceDecision: { action: "keep", savedCents: 580000, proposedCents: 580000, manual: false } }, OWNER_ID))
+                .rejects.toBeInstanceOf(HttpForbiddenError);
+            expect(proposalRepository.update).not.toHaveBeenCalled();
+        });
+
+        it.each([[1, 580000], [580000, 1]])("recusa confirmação desatualizada antes de gravar (%i, %i)", async (savedCents, proposedCents) => {
+            const { exec } = discountUseCase();
+            await expect(exec({ priceDecision: { action: "keep", savedCents, proposedCents, manual: false } }, OWNER_ID))
+                .rejects.toThrow("O preço mudou");
+            expect(proposalRepository.updateServices).not.toHaveBeenCalled();
+            expect(proposalRepository.update).not.toHaveBeenCalled();
         });
 
         it("com 10% forca o recalculo mesmo com Total diferente do gravado", async () => {

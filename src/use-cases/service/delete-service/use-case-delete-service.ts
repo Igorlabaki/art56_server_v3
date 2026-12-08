@@ -22,7 +22,7 @@ class DeleteServiceUseCase {
 
         return {
             success: true,
-            message: `Servico deletado com sucesso`,
+            message: "Serviço arquivado com sucesso",
             data: {
                 ...deletedService
             },

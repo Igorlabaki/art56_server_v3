@@ -18,6 +18,7 @@ import { listProposalIndicationsFactory } from "../use-cases/proposal/list-propo
 import { quoteProposalFactory } from "../use-cases/proposal/quote-proposal/factory-quote-proposal";
 import { AuthenticatedRequest } from "../types/authenticated-request";
 import { handleErrors } from "../errors/error-handler";
+import { acceptServiceRevision, publishServiceRevision, readServiceRevision, serviceRevisionInput } from "../use-cases/proposal/proposal-service-revision";
 import { managePoll, managePublicOptionPoll, readPoll, readPublicOptionPoll, votePoll, writePublicPollVote } from "../use-cases/proposal/proposal-option-polls";
 import {
     chooseProposalOption, confirmPublicProposalOption, readProposalOptionEditor,
@@ -27,6 +28,35 @@ import {
 
 
 const proposalRoutes = Router()
+
+proposalRoutes.post("/service-revisions/:proposalId", ensureAuthenticate, async (req, res) => {
+    try {
+        const data = await publishServiceRevision(req.params.proposalId, (req as AuthenticatedRequest).user.id, serviceRevisionInput.parse(req.body));
+        res.status(201).json({ data });
+    } catch (error) {
+        const { statusCode, body } = handleErrors(error);
+        res.status(statusCode).json(body);
+    }
+});
+
+proposalRoutes.get("/presentation/:proposalId/service-revisions/:revisionId", async (req, res) => {
+    try {
+        res.set("Cache-Control", "no-store").json({ data: await readServiceRevision(req.params.proposalId, req.params.revisionId) });
+    } catch (error) {
+        const { statusCode, body } = handleErrors(error);
+        res.status(statusCode).json(body);
+    }
+});
+
+proposalRoutes.post("/presentation/:proposalId/service-revisions/:revisionId/accept", async (req, res) => {
+    try {
+        await acceptServiceRevision(req.params.proposalId, req.params.revisionId);
+        res.status(204).end();
+    } catch (error) {
+        const { statusCode, body } = handleErrors(error);
+        res.status(statusCode).json(body);
+    }
+});
 
 let pollRateWindow = 0;
 const pollRequests = new Map<string, number>();

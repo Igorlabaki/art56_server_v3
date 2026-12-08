@@ -48,7 +48,7 @@ describe("weekday pricing access and input", () => {
         const { useCase, repository, permissionLookup } = setup(permissions);
         const result = await useCase.execute("user-a", { ...params, month: 12 });
         expect(permissionLookup).toHaveBeenCalledWith({ userId: "user-a", organizationId: "org-a", venueId: "venue-a" });
-        expect(repository.closedEvents).toHaveBeenCalledWith("venue-a", { gte: new Date("2026-12-01"), lt: new Date("2027-01-01") });
+        expect(repository.closedEvents).toHaveBeenCalledWith("venue-a", { gte: new Date("2026-12-01"), lt: new Date("2027-01-01") }, undefined);
         expect(result.data.recommendationPeriod).toEqual({ startDate: "2024-11-01", endDateExclusive: "2026-11-01" });
         expect(result.data.days.map(day => day.isoWeekday)).toEqual([1, 2, 3, 4, 5, 6, 7]);
         expect(result.data.days[0]).toMatchObject({ closedEvents: 0, recordedQuotes: 0, adjustmentPercent: null });
@@ -62,8 +62,8 @@ describe("weekday pricing access and input", () => {
             startDate, createdAt: startDate, converted: true,
         })));
         const { data } = await useCase.execute("user-a", weekdayPricingParamsSchema.parse({ venueId: "venue-a" }));
-        expect(repository.closedEvents.mock.calls).toEqual([["venue-a", null]]);
-        expect(repository.recordedQuotes.mock.calls).toEqual([["venue-a", null]]);
+        expect(repository.closedEvents.mock.calls).toEqual([["venue-a", null, undefined]]);
+        expect(repository.recordedQuotes.mock.calls).toEqual([["venue-a", null, undefined]]);
         expect(data.selectedPeriod).toBeNull();
         expect(data.recommendationPeriod).toEqual({ startDate: "2024-11-01", endDateExclusive: "2026-11-01" });
         expect(data.days[0]).toMatchObject({
@@ -95,14 +95,15 @@ describe("weekday pricing Prisma query", () => {
         const repository = new PrismaWeekdayPricingRepository({
             dateEvent: { findMany: events }, proposal: { findMany: proposals },
         } as unknown as PrismaClient);
-        expect(await repository.closedEvents("venue-a", period)).toEqual([saturday, saturday]);
+        expect(await repository.closedEvents("venue-a", period, "default-rental")).toEqual([saturday, saturday]);
+        const OR = [{ rentalCategoryId: null }, { rentalCategoryId: "default-rental" }];
         expect(events).toHaveBeenCalledWith({
-            where: { venueId: "venue-a", type: "EVENT", startDate: period, proposal: { venueId: "venue-a", approved: true } },
+            where: { venueId: "venue-a", type: "EVENT", startDate: period, proposal: { venueId: "venue-a", approved: true, OR } },
             select: { startDate: true },
         });
-        expect((await repository.recordedQuotes("venue-a", period)).map(quote => quote.converted)).toEqual([true, false]);
+        expect((await repository.recordedQuotes("venue-a", period, "default-rental")).map(quote => quote.converted)).toEqual([true, false]);
         expect(proposals).toHaveBeenCalledWith({
-            where: { venueId: "venue-a", type: "EVENT", startDate: period },
+            where: { venueId: "venue-a", type: "EVENT", startDate: period, OR },
             select: {
                 startDate: true, createdAt: true, approved: true,
                 _count: { select: { dateEvents: { where: { venueId: "venue-a", type: "EVENT" } } } },

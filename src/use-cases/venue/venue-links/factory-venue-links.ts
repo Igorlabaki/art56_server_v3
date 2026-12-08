@@ -38,7 +38,7 @@ export const hideVenueLinkFactory = () => {
 export const createVenueLinkFactory = () => {
     const links = new PrismaVenueLinkRepository(prismaClient);
     const permission = new PrismaVenueSiteEditPermission(prismaClient);
-    return new CreateVenueLinkController(new CreateVenueLinkUseCase(links, permission));
+    return new CreateVenueLinkController(new CreateVenueLinkUseCase(links, permission, new PrismaVenueDomainRepository(prismaClient)));
 };
 
 export const setVenueLinkVisibleFactory = () => {

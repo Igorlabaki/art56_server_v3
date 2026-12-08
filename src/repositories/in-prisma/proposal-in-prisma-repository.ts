@@ -20,11 +20,12 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
 
   async createPerPerson(params: CreateProposalInDbParams): Promise<Proposal | null> {
 
-    const { serviceIds, serviceLines, venueId, ...rest } = params
+    const { serviceIds, serviceLines, venueId, rentalPricing, ...rest } = params
 
     return createWithUniquePublicCode((publicCode) => this.prisma.proposal.create({
       data: {
         ...rest,
+        rentalPricing: rentalPricing && { ...rentalPricing, subtotalCents: Math.round(params.basePrice * 100) },
         publicCode,
         venue: {
           connect: {
@@ -42,11 +43,12 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
 
   async createPerDay(params: CreateProposalInDbParams): Promise<Proposal | null> {
 
-    const { serviceIds, serviceLines, ...rest } = params
+    const { serviceIds, serviceLines, rentalPricing, ...rest } = params
 
     return createWithUniquePublicCode((publicCode) => this.prisma.proposal.create({
       data: {
         ...rest,
+        rentalPricing: rentalPricing && { ...rentalPricing, subtotalCents: Math.round(params.basePrice * 100) },
         publicCode,
         proposalServices: {
           createMany: {
@@ -59,22 +61,27 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
 
   async update(reference: UpdateProposalInDbParam): Promise<Proposal | null> {
     const { serviceIds, serviceLines, ...rest } = reference.data
+    const where = { id: reference.proposalId, ...(reference.expectedUpdatedAt ? { updatedAt: reference.expectedUpdatedAt } : {}) };
     const write = proposalServiceWrite(serviceIds, serviceLines !== undefined)
     if (write.kind === "replace") {
+      const existing = await this.prisma.proposalService.findMany({
+        where: { proposalId: reference.proposalId },
+        select: { serviceId: true, menu: true, gallery: true, serviceName: true },
+      });
       return await this.prisma.proposal.update({
-        where: { id: reference.proposalId },
+        where,
         data: {
           ...rest,
           proposalServices: {
             deleteMany: {},
-            create: serviceLineRows(serviceLines, serviceIds),
+            create: serviceLineRows(serviceLines, serviceIds, existing),
           },
         },
       })
     }
     if (write.kind === "preserve") {
       return await this.prisma.proposal.update({
-        where: { id: reference.proposalId },
+        where,
         data: rest,
       })
     }
@@ -82,7 +89,7 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
     const currentServiceIds = await this.currentServiceIds(reference.proposalId)
     const { connect, disconnect } = syncProposalServiceIds(currentServiceIds, serviceIds ?? [])
     return await this.prisma.proposal.update({
-      where: { id: reference.proposalId },
+      where,
       data: {
         ...rest,
         proposalServices: this.serviceIdSync(reference.proposalId, connect, disconnect),
@@ -860,17 +867,30 @@ function whatsappTerms(value: string): string[] {
 
 type StoredServiceLine = Omit<ServiceQuoteLine, "courtesyQuantity"> & { courtesyQuantity?: number };
 
-function serviceLineRows(serviceLines: StoredServiceLine[] | undefined, serviceIds: string[] | undefined) {
+function serviceLineRows(serviceLines: StoredServiceLine[] | undefined, serviceIds: string[] | undefined, existing: Array<{
+  serviceId: string; menu: Prisma.JsonValue; gallery: Prisma.JsonValue; serviceName: string | null;
+}> = []) {
   if (serviceLines) {
-    return serviceLines.map((line) => ({
+    const byId = new Map(existing.map((line) => [line.serviceId, line]));
+    return serviceLines.map((line) => {
+      const menu = line.menu ?? byId.get(line.serviceId)?.menu;
+      const gallery = line.gallery ?? byId.get(line.serviceId)?.gallery;
+      return {
       serviceId: line.serviceId,
+      serviceName: line.serviceName ?? byId.get(line.serviceId)?.serviceName ?? undefined,
       pricingType: line.pricingType,
       unitPrice: line.unitPrice,
       ...(line.negotiatedPrice ? { negotiatedPrice: true } : {}),
       quantity: line.quantity,
       courtesyQuantity: line.courtesyQuantity ?? 0,
+      halfQuantity: line.halfQuantity,
+      manualAttendance: line.manualAttendance,
+      ...(line.addOns ? { addOns: line.addOns } : {}),
+      ...(Array.isArray(menu) ? { menu: menu as Prisma.InputJsonArray } : {}),
+      ...(Array.isArray(gallery) ? { gallery: gallery as Prisma.InputJsonArray } : {}),
       amount: line.amount,
-    }))
+      };
+    })
   }
   return serviceIds?.map((serviceId) => ({ serviceId })) || []
 }

@@ -2,6 +2,7 @@ import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-reque
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error";
 import { calcEventDuration } from "../../../functions/calc-event-duration";
 import { MAX_SERVICE_HOURS, quoteServiceLines, SERVICE_HOURS_MESSAGE, ServiceForQuote, serviceHoursMap, serviceHoursOverEventMessage, ServicePricingType, ServiceQuoteLine } from "../../../functions/quote-service-lines";
+import { storedServiceAddOns } from "../../../functions/quote-service-lines";
 import { discountRemovedSuffix, NO_DISCOUNT } from "../../../functions/proposal-discount";
 import { HistoryRepositoryInterface } from "../../../repositories/interface/history-repository-interface";
 import { ProposalRepositoryInterface } from "../../../repositories/interface/proposal-repository-interface";
@@ -12,6 +13,9 @@ const FOREIGN_SERVICE_MESSAGE = "Um dos serviços não pertence a este espaço."
 const HISTORY_ACTION = "Cliente atualizou os serviços pelo link";
 
 type StoredLine = {
+    addOns?: unknown;
+    halfQuantity?: number | null;
+    manualAttendance?: boolean | null;
     negotiatedPrice?: boolean;
     id: string;
     serviceId: string;
@@ -33,6 +37,9 @@ type ProposalForServices = {
     venueId: string;
     approved?: boolean | null;
     paid?: boolean | null;
+    termsAccepted?: boolean;
+    amountPaid?: number | null;
+    rentalCategoryId?: string | null;
     guestNumber: number;
     startDate: Date;
     endDate: Date;
@@ -76,7 +83,7 @@ class UpdatePublicProposalServicesUseCase {
 
     async list(proposalId: string) {
         const proposal = await this.loadProposal(proposalId);
-        const catalog = await this.loadCatalog(proposal.venueId);
+        const catalog = await this.loadCatalog(proposal.venueId, storedLines(proposal).map((line) => line.serviceId));
         const stored = new Map(storedLines(proposal).map((line) => [line.serviceId, line]));
 
         const ordered = [...catalog].sort((a, b) => pricingRank(a.pricingType) - pricingRank(b.pricingType));
@@ -113,11 +120,11 @@ class UpdatePublicProposalServicesUseCase {
             throw new HttpBadRequestError("Peça ao espaço um ajuste nas opções publicadas.");
         }
 
-        if (proposal.approved || proposal.paid) {
+        if (proposal.approved || proposal.paid || (proposal.rentalCategoryId && (proposal.termsAccepted || (proposal.amountPaid ?? 0) > 0))) {
             throw new HttpBadRequestError(CONFIRMED_MESSAGE);
         }
 
-        const catalog = await this.loadCatalog(proposal.venueId);
+        const catalog = await this.loadCatalog(proposal.venueId, storedLines(proposal).map((line) => line.serviceId));
         const byId = new Map(catalog.map((service) => [service.id, service]));
         const requested = unique(params.serviceIds);
         const required = catalog
@@ -142,6 +149,7 @@ class UpdatePublicProposalServicesUseCase {
         const orderedIds = catalog.map((service) => service.id).filter((serviceId) => nextIds.includes(serviceId));
         const serviceLines = orderedIds.map((serviceId) => {
             const existing = currentById.get(serviceId);
+            const addOns = existing ? storedServiceAddOns([existing])[serviceId] : undefined;
             const quoted = this.quote(proposal, catalog, serviceId);
             const catalogService = byId.get(serviceId);
             if (catalogService?.pricingType === "PER_HOUR") {
@@ -160,7 +168,9 @@ class UpdatePublicProposalServicesUseCase {
                     unitPrice,
                     quantity,
                     courtesyQuantity,
-                    amount: unitPrice * (quantity - courtesyQuantity),
+                    ...(addOns ? { addOns } : {}),
+                    amount: unitPrice * (quantity - courtesyQuantity) + (addOns?.reduce((total, item) =>
+                        total + item.unitPriceCents * item.quantity, 0) ?? 0) / 100,
                 };
             }
             if (existing && typeof existing.amount === "number") {
@@ -171,6 +181,9 @@ class UpdatePublicProposalServicesUseCase {
                     unitPrice: typeof existing.unitPrice === "number" ? existing.unitPrice : quoted.unitPrice,
                     quantity: typeof existing.quantity === "number" ? existing.quantity : quoted.quantity,
                     courtesyQuantity: storedCourtesy(existing),
+                    ...(existing.halfQuantity == null ? {} : { halfQuantity: existing.halfQuantity }),
+                    ...(addOns ? { addOns } : {}),
+                    ...(existing.manualAttendance == null ? {} : { manualAttendance: existing.manualAttendance }),
                     amount: existing.amount,
                 };
             }
@@ -227,21 +240,24 @@ class UpdatePublicProposalServicesUseCase {
         return proposal as ProposalForServices;
     }
 
-    private async loadCatalog(venueId: string): Promise<CatalogService[]> {
+    private async loadCatalog(venueId: string, retainedIds: string[] = []): Promise<CatalogService[]> {
         const services = await this.serviceRepository.getByVenueId(venueId);
-        return (services ?? []).map((service) => ({
+        return (services ?? []).filter((service) => !service.archivedAt || retainedIds.includes(service.id)).map((service) => ({
             id: service.id,
             venueId: service.venueId,
             price: service.price,
             pricingType: service.pricingType,
             name: service.name,
-            rpaRequired: service.rpaRequired,
+            rpaRequired: !service.archivedAt && service.rpaRequired,
             rpaMinPeople: service.rpaMinPeople,
+            menu: service.menu,
+            gallery: service.gallery,
         }));
     }
 
     private quote(proposal: ProposalForServices, catalog: CatalogService[], serviceId: string): ServiceQuoteLine {
         const [line] = quoteServiceLines({
+            copyComposition: true,
             venueId: proposal.venueId,
             serviceIds: [serviceId],
             services: catalog,

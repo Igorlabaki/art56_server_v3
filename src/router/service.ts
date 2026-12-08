@@ -9,6 +9,7 @@ import { listServiceFactory } from "../use-cases/service/list-service/factory-li
 import { createServiceFactory } from "../use-cases/service/create-service/factory-create-service";
 import { deleteServiceFactory } from "../use-cases/service/delete-service/factory-delete-text";
 import { updateServiceFactory } from "../use-cases/service/update-service/factory-update-service";
+import { ARTWORK_MAX_BYTES, previewServiceArtwork, readServiceArtwork, uploadServiceArtwork } from "../use-cases/service/service-artwork";
 
 const upload = multer({
     storage: multer.memoryStorage(),
@@ -16,6 +17,15 @@ const upload = multer({
 })
 
 const serviceRoutes = Router()
+const artworkUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: ARTWORK_MAX_BYTES, files: 1 } });
+
+serviceRoutes.post("/artwork/:venueId", ensureAuthenticate, artworkUpload.single("file"), (req, res) =>
+    uploadServiceArtwork(req as unknown as AuthenticatedRequest, res));
+serviceRoutes.get("/artwork/:venueId/:id/preview", ensureAuthenticate, (req, res) =>
+    previewServiceArtwork(req as unknown as AuthenticatedRequest, res));
+serviceRoutes.get("/artwork/:venueId/:id", (req, res) => readServiceArtwork(
+    req.params.venueId, req.params.id, typeof req.query.proposal === "string" ? req.query.proposal : undefined,
+    typeof req.query.revision === "string" ? req.query.revision : undefined, res));
 
 // Register
 serviceRoutes.post("/create", ensureAuthenticate, upload.single("file"), async (req, res) => {

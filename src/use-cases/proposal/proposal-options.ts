@@ -8,23 +8,28 @@ import { proposalPublicLookup } from "../../functions/proposal-public-key";
 import { resolveProposalPeriod } from "../../functions/proposal-period";
 import { calcEventDuration } from "../../functions/calc-event-duration";
 import { applyProposalDiscount, discountPercentValue } from "../../functions/proposal-discount";
-import { quoteServiceLines, storedNegotiatedPrices } from "../../functions/quote-service-lines";
+import { quoteServiceLines, storedNegotiatedPrices, storedServiceAddOns, storedServiceAttendance } from "../../functions/quote-service-lines";
 import { formatWallClockTime, wallClockDateIsoFromDate } from "../../functions/wall-clock-datetime";
 import { PrismaUserVenuePermissionRepository } from "../../repositories/in-prisma/user-venue-permission-in-prisma-repository";
 import { PrismaVenueRepository } from "../../repositories/in-prisma/venue-in-prisma-repository";
+import { PrismaServiceRepository } from "../../repositories/in-prisma/service-in-prisma-repository";
 import prisma from "../../services/prisma-client";
 import { quoteProposalBodySchema } from "../../zod/proposal/quote-proposal-schema";
+import { serviceGallerySchema, serviceMenuSchema } from "../../zod/services/service-menu-schema";
+import { serviceGalleriesSchema } from "../../zod/proposal/service-composition-schema";
 import { updateProposalPerPersonRequestParams } from "../../zod/proposal/update-proposal-per-person-params-schema";
 import { EDIT_PROPOSAL_DENIAL, ProposalQuoteAuthorizer } from "./proposal-quote-authorizer";
 import { createQuoteProposalUseCase } from "./quote-proposal/factory-quote-proposal";
 import type { ProposalQuote } from "./quote-proposal/use-case-quote-proposal";
 
-const priceOption = quoteProposalBodySchema.omit({ venueId: true, type: true }).extend({
+const priceOption = quoteProposalBodySchema.omit({ venueId: true, type: true, rentalCategoryId: true }).extend({
     id: z.string().uuid(),
     name: z.string().trim().min(1).max(100),
     discountPercent: z.number().min(0).max(100).optional(),
     manualSubtotalCents: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
     manualReviewRequired: z.boolean().optional(),
+    serviceMenus: z.record(serviceMenuSchema).optional(),
+    serviceGalleries: serviceGalleriesSchema.optional(),
 });
 
 const draftOption = priceOption.extend({
@@ -62,6 +67,7 @@ export const saveProposalOptions = z.object({
 export const proposalGeneralDetails = updateProposalPerPersonRequestParams.shape.data.pick({
     completeClientName: true, completeCompanyName: true, email: true, whatsapp: true,
     description: true, knowsVenue: true, eventCategory: true, trafficSource: true,
+    rentalCategoryId: true,
 }).extend({
     completeClientName: z.string().trim().min(1),
     whatsapp: z.string().trim().min(1),
@@ -118,11 +124,12 @@ const publicOption = ({ input, startDate, endDate, quote, discountPercent, disco
     extraHoursQty: quote.extraHoursQty,
     extraHourPrice: quote.extraHourPrice,
     minimumApplied: quote.minimumApplied,
+    ...(quote.rentalPricing ? { rentalPricing: quote.rentalPricing } : {}),
     discountAmount,
     discountPercent,
     totalAmount,
-    services: services.map(({ serviceId, name, pricingType, unitPrice, quantity, courtesyQuantity, amount, imageUrl, description }) => ({
-        serviceId, name, pricingType, unitPrice, quantity, courtesyQuantity, amount, imageUrl, description,
+    services: services.map(({ serviceId, name, pricingType, unitPrice, quantity, courtesyQuantity, halfQuantity, manualAttendance, amount, imageUrl, description, menu, addOns, gallery }) => ({
+        serviceId, name, pricingType, unitPrice, quantity, courtesyQuantity, halfQuantity, manualAttendance, amount, imageUrl, description, menu, addOns, gallery,
     })),
 });
 
@@ -149,7 +156,47 @@ async function editableProposal(id: string, userId?: string) {
 export async function updateProposalGeneralDetails(id: string, userId: string | undefined, details: z.infer<typeof proposalGeneralDetails>) {
     const proposal = await editableProposal(id, userId);
     if (!proposal.optionSet) conflict("Este orçamento ainda não tem opções salvas.");
-    const { eventCategory, ...generalDetails } = details;
+    const { eventCategory, rentalCategoryId, ...generalDetails } = details;
+    if (rentalCategoryId && rentalCategoryId !== proposal.rentalCategoryId) {
+        if (proposal.optionSet.publishedRevision) conflict("Crie outro orçamento para usar uma categoria diferente.");
+        return prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT id FROM proposal WHERE id = ${id} FOR UPDATE`;
+            const fresh = await tx.proposal.findUniqueOrThrow({ where: { id }, include: { optionSet: true } });
+            if (!fresh.optionSet || fresh.optionSet.publishedRevision || +fresh.updatedAt !== +proposal.updatedAt) {
+                conflict("O orçamento mudou. Recarregue antes de trocar a categoria.");
+            }
+            await assertOpen(tx, fresh);
+            const category = await tx.venueRentalCategory.findFirst({ where: { id: rentalCategoryId, venueId: fresh.venueId, archivedAt: null } });
+            if (!category) throw new HttpResourceNotFoundError("Categoria");
+            const venue = await tx.venue.findUniqueOrThrow({ where: { id: fresh.venueId } });
+            const linked = venue.legacyRentalCategoryId === category.id;
+            const stay = linked ? venue.hasOvernightStay : category.stay;
+            const unit = linked ? venue.pricingModel : category.unit;
+            const draft = options.parse(fresh.optionSet.draft).map((entry) => {
+                const { date, startDay, endDay, ...rest } = entry;
+                return {
+                    ...rest, ...(stay ? { startDay: startDay ?? date, endDay } : { date: date ?? startDay }),
+                    exemptGuestCount: unit === "PER_PERSON" || unit === "PER_PERSON_HOUR" ? rest.exemptGuestCount : undefined,
+                    halfGuestCount: unit === "PER_PERSON" || unit === "PER_PERSON_HOUR" ? rest.halfGuestCount : undefined,
+                    extraHourCourtesyQuantity: linked ? rest.extraHourCourtesyQuantity : undefined,
+                    extraHourPriceCents: linked ? rest.extraHourPriceCents : undefined,
+                    manualReviewRequired: rest.manualSubtotalCents !== undefined ? true : undefined,
+                };
+            });
+            await tx.proposalOptionSet.update({
+                where: { proposalId: id, draftRevision: fresh.optionSet.draftRevision, publishedRevision: 0 },
+                data: { draft: JSON.parse(JSON.stringify(draft)), draftRevision: { increment: 1 } },
+            });
+            await tx.proposal.update({
+                where: { id, updatedAt: fresh.updatedAt },
+                data: {
+                    ...generalDetails, rentalCategoryId, type: category.proposalType,
+                    eventCategory: category.proposalType === "EVENT" ? eventCategory ?? fresh.eventCategory : null,
+                    histories: { create: { userId, action: "Categoria de locação do rascunho alterada." } },
+                },
+            });
+        });
+    }
     await prisma.proposal.update({
         where: { id },
         data: { ...generalDetails, ...(proposal.type === "EVENT" && eventCategory !== undefined ? { eventCategory } : {}) },
@@ -159,10 +206,13 @@ export async function updateProposalGeneralDetails(id: string, userId: string | 
 function initialOption(proposal: Awaited<ReturnType<typeof editableProposal>>): OptionInput {
     const startDay = wallClockDateIsoFromDate(proposal.startDate);
     const endDay = wallClockDateIsoFromDate(proposal.endDate);
+    const pricing = proposal.rentalPricing;
+    const stay = pricing && typeof pricing === "object" && !Array.isArray(pricing) && typeof pricing.stay === "boolean"
+        ? pricing.stay : proposal.venue.hasOvernightStay || startDay !== endDay;
     return {
         id: randomUUID(),
         name: "Opção 1",
-        ...(proposal.venue.hasOvernightStay || startDay !== endDay ? { startDay, endDay } : { date: startDay }),
+        ...(stay ? { startDay, endDay } : { date: startDay }),
         startHour: formatWallClockTime(proposal.startDate),
         endHour: formatWallClockTime(proposal.endDate),
         guestNumber: proposal.guestNumber,
@@ -173,11 +223,21 @@ function initialOption(proposal: Awaited<ReturnType<typeof editableProposal>>): 
         discountPercent: proposal.discountPercent,
         manualSubtotalCents: Math.round((proposal.totalAmount + proposal.discountAmount) * 100),
         serviceIds: proposal.proposalServices.map((line) => line.serviceId),
+        serviceMenus: Object.fromEntries(proposal.proposalServices.flatMap((line) => {
+            const menu = serviceMenuSchema.safeParse(line.menu);
+            return menu.success ? [[line.serviceId, menu.data]] : [];
+        })),
+        serviceGalleries: Object.fromEntries(proposal.proposalServices.flatMap((line) => {
+            const gallery = serviceGallerySchema.safeParse(line.gallery);
+            return gallery.success ? [[line.serviceId, gallery.data]] : [];
+        })),
         serviceHours: proposal.proposalServices.flatMap((line) =>
             line.pricingType === "PER_HOUR" && line.quantity != null ? [{ serviceId: line.serviceId, hours: line.quantity }] : []),
         serviceCourtesy: proposal.proposalServices.flatMap((line) => line.courtesyQuantity > 0
             ? [{ serviceId: line.serviceId, quantity: line.courtesyQuantity }] : []),
         negotiatedServicePrices: storedNegotiatedPrices(proposal.proposalServices),
+        serviceAttendance: storedServiceAttendance(proposal.proposalServices),
+        serviceAddOns: storedServiceAddOns(proposal.proposalServices),
     };
 }
 
@@ -192,11 +252,11 @@ async function assertOpen(db: Prisma.TransactionClient, proposal: Pick<Proposal,
 }
 
 async function snapshotOptions(proposal: Proposal, inputs: OptionInput[], userId?: string,
-    publishedVenue?: Awaited<ReturnType<ProposalQuoteAuthorizer["assert"]>>) {
+    publishedVenue?: Awaited<ReturnType<ProposalQuoteAuthorizer["assert"]>>, retainedServiceIds?: string[]) {
     const venue = await prisma.venue.findUniqueOrThrow({ where: { id: proposal.venueId }, select: { maxGuest: true } });
     const catalog = await prisma.service.findMany({
         where: { venueId: proposal.venueId },
-        select: { id: true, name: true, rpaRequired: true, rpaMinPeople: true, imageUrl: true, description: true },
+        select: { id: true, name: true, rpaRequired: true, rpaMinPeople: true, imageUrl: true, description: true, menu: true, gallery: true, archivedAt: true },
     });
     const catalogById = new Map(catalog.map((service) => [service.id, service]));
     const snapshots: Snapshot[] = [];
@@ -223,20 +283,34 @@ async function snapshotOptions(proposal: Proposal, inputs: OptionInput[], userId
                 throw new HttpBadRequestError("Confira a quantidade de convidados isentos e meia-entrada.");
             }
             field = "serviceIds";
-            const missing = catalog.find((service) => service.rpaRequired && service.rpaMinPeople &&
+            const missing = catalog.find((service) => !service.archivedAt && service.rpaRequired && service.rpaMinPeople &&
                 input.guestNumber >= service.rpaMinPeople && !input.serviceIds.includes(service.id));
             if (missing) throw new HttpBadRequestError(`Inclua o serviço obrigatório ${missing.name}.`);
             field = input.date === undefined ? "startDay" : "date";
             const { startDate, endDate } = resolveProposalPeriod(input);
             if (!(endDate > startDate)) throw new HttpBadRequestError("Confira o início e o fim do evento.");
+            if (valid.data.serviceGalleries) {
+                const repository = new PrismaServiceRepository(prisma);
+                for (const gallery of Object.values(valid.data.serviceGalleries)) await repository.assertGallery(proposal.venueId, gallery);
+            }
             field = input.manualSubtotalCents === undefined ? "serviceIds" : "manualSubtotalCents";
             const { data: quote } = await quoteUseCase.execute({
                 ...valid.data, type: proposal.type, venueId: proposal.venueId, userId,
-            }, true, true, publishedVenue);
+                rentalCategoryId: proposal.rentalCategoryId ?? undefined,
+            }, true, true, publishedVenue, retainedServiceIds);
             const discount = applyProposalDiscount(quote.totalAmount, discountPercentValue(input.discountPercent));
             const services = (quote.serviceLines ?? []).map((line) => {
                 const service = catalogById.get(line.serviceId);
-                return { ...line, name: service?.name ?? "Serviço", imageUrl: service?.imageUrl, description: service?.description };
+                const menu = serviceMenuSchema.safeParse(valid.data.serviceMenus?.[line.serviceId] ?? service?.menu);
+                const gallery = serviceGallerySchema.safeParse(valid.data.serviceGalleries?.[line.serviceId] ?? service?.gallery);
+                return {
+                    ...line,
+                    name: service?.name ?? "Serviço",
+                    imageUrl: service?.imageUrl,
+                    description: service?.description,
+                    ...(menu.success ? { menu: menu.data } : {}),
+                    ...(gallery.success ? { gallery: gallery.data.filter((entry) => entry.isPublic) } : {}),
+                };
             });
             snapshots.push({ input: valid.data, startDate: startDate.toISOString(), endDate: endDate.toISOString(), quote, services, ...discount });
         } catch (error) {
@@ -292,6 +366,7 @@ export async function writeProposalOptionEditor(id: string, userId: string | und
     }
     const draft = JSON.parse(JSON.stringify(request.options)) as Prisma.InputJsonValue;
     return prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM proposal WHERE id = ${id} FOR UPDATE`;
         const fresh = await tx.proposal.findUniqueOrThrow({ where: { id } });
         if (fresh.updatedAt.getTime() !== proposal.updatedAt.getTime()) {
             conflict("O orçamento mudou. Recarregue o editor antes de salvar.");
@@ -359,11 +434,29 @@ export async function readPublicProposalOptions(reference: string) {
     const acceptance = optionSet.selectedOptionId ? await prisma.proposalOptionAcceptance.findUnique({
         where: { proposalId_revision: { proposalId: id, revision: optionSet.publishedRevision } },
     }) : null;
+    const serviceRevision = acceptance ? await prisma.proposalServiceRevision.findFirst({
+        where: { proposalId: id, acceptedAt: { not: null } },
+        orderBy: { acceptedAt: "desc" },
+        select: { next: true },
+    }) : null;
+    const revised = serviceRevision?.next as unknown as {
+        totalAmount: number; discountAmount: number; discountPercent: number;
+        serviceLines: (Snapshot["services"][number] & { serviceName: string })[];
+    } | undefined;
     return {
         revision: optionSet.publishedRevision,
         selectedOptionId: optionSet.selectedOptionId,
-        options: snapshots.map((snapshot) => publicOption(acceptance?.optionId === snapshot.input.id
-            ? acceptance.snapshot as unknown as Snapshot : snapshot)),
+        options: snapshots.map((snapshot) => {
+            if (acceptance?.optionId !== snapshot.input.id) return publicOption(snapshot);
+            const accepted = acceptance.snapshot as unknown as Snapshot;
+            return publicOption(revised ? {
+                ...accepted,
+                totalAmount: revised.totalAmount,
+                discountAmount: revised.discountAmount,
+                discountPercent: revised.discountPercent,
+                services: revised.serviceLines.map((line) => ({ ...line, name: line.serviceName })),
+            } : accepted);
+        }),
     };
 }
 
@@ -378,11 +471,13 @@ async function adjustedSnapshot(proposal: Proposal, original: Snapshot, change: 
             === JSON.stringify([...original.input.serviceHours].sort((a, b) => a.serviceId.localeCompare(b.serviceId)))
     );
     if (samePeriod && sameServices && change.guestNumber === original.input.guestNumber) return original;
-    if (original.input.date !== undefined && change.startDay !== change.endDay) {
+    const nextMidnight = original.quote.rentalPricing?.unit === "PER_HOUR" && change.endHour === "00:00" &&
+        Date.parse(change.endDay) - Date.parse(change.startDay) === 86_400_000;
+    if (original.input.date !== undefined && change.startDay !== change.endDay && !nextMidnight) {
         throw new HttpBadRequestError("Informe início e fim no mesmo dia para esta opção.");
     }
     const catalog = await prisma.service.findMany({ where: { venueId: proposal.venueId }, orderBy: { id: "asc" } });
-    const required = catalog.filter((s) => s.rpaRequired && s.rpaMinPeople && change.guestNumber >= s.rpaMinPeople);
+    const required = catalog.filter((s) => !s.archivedAt && s.rpaRequired && s.rpaMinPeople && change.guestNumber >= s.rpaMinPeople);
     const serviceIds = [...new Set([...(change.serviceIds ?? original.input.serviceIds), ...required.map((s) => s.id)])];
     const { date, startDay: _startDay, endDay: _endDay, ...stored } = original.input;
     const period = {
@@ -403,6 +498,11 @@ async function adjustedSnapshot(proposal: Proposal, original: Snapshot, change: 
         guestNumber: change.guestNumber,
         serviceIds, serviceHours,
         serviceCourtesy: original.input.serviceCourtesy?.filter((line) => serviceIds.includes(line.serviceId)),
+        serviceAttendance: original.input.serviceAttendance?.filter((line) => serviceIds.includes(line.serviceId)),
+        serviceMenus: Object.fromEntries(original.services.flatMap((line) =>
+            serviceIds.includes(line.serviceId) ? [[line.serviceId, line.menu ?? []]] : [])),
+        serviceGalleries: Object.fromEntries(original.services.flatMap((line) =>
+            serviceIds.includes(line.serviceId) ? [[line.serviceId, line.gallery ?? []]] : [])),
         negotiatedServicePrices: original.input.negotiatedServicePrices?.filter((line) => serviceIds.includes(line.serviceId)),
         discountPercent: 0,
     };
@@ -411,14 +511,17 @@ async function adjustedSnapshot(proposal: Proposal, original: Snapshot, change: 
         select: {
             id: true, pricingModel: true, pricePerPerson: true, pricePerPersonHour: true,
             pricePerDay: true, pricePerPersonDay: true, standardEventDuration: true, minimumPrice: true,
-            minimumPricePeriods: true, seasonalFee: true, hasOvernightStay: true, minimumNights: true,
+            minimumPricePeriods: { where: { rentalCategoryId: null } },
+            seasonalFee: { where: { rentalCategoryId: null } },
+            hasOvernightStay: true, minimumNights: true, legacyRentalCategoryId: true, maxGuest: true,
         },
     });
     if (!venue) throw new HttpResourceNotFoundError("Espaço");
-    if (venue.hasOvernightStay && venue.minimumNights && (Date.parse(change.endDay) - Date.parse(change.startDay)) / 86_400_000 < venue.minimumNights) {
+    if ((original.quote.rentalPricing?.stay ?? venue.hasOvernightStay) && venue.minimumNights &&
+        (Date.parse(change.endDay) - Date.parse(change.startDay)) / 86_400_000 < venue.minimumNights) {
         throw new HttpBadRequestError(`O espaço exige no mínimo ${venue.minimumNights} noite(s).`);
     }
-    const { snapshots, issues } = await snapshotOptions(proposal, [input], undefined, venue);
+    const { snapshots, issues } = await snapshotOptions(proposal, [input], undefined, venue, original.input.serviceIds);
     if (!snapshots[0]) throw new HttpBadRequestError(issues[0]?.message ?? "Não foi possível calcular este ajuste.");
     return snapshots[0];
 }
@@ -433,7 +536,10 @@ export async function previewPublicOptionAdjustment(reference: string, request: 
     const original = (state.published as unknown as Snapshot[]).find((row) => row.input.id === request.optionId);
     if (!original) throw new HttpResourceNotFoundError("Opção");
     const snapshot = request.adjustment ? await adjustedSnapshot(proposal, original, request.adjustment) : original;
-    const catalog = await prisma.service.findMany({ where: { venueId: proposal.venueId }, orderBy: [{ pricingType: "asc" }, { name: "asc" }] });
+    const catalog = await prisma.service.findMany({
+        where: { venueId: proposal.venueId, OR: [{ archivedAt: null }, { id: { in: snapshot.input.serviceIds } }] },
+        orderBy: [{ pricingType: "asc" }, { name: "asc" }],
+    });
     const estimatedServices = quoteServiceLines({
         venueId: proposal.venueId, serviceIds: catalog.map((service) => service.id), services: catalog,
         guestNumber: snapshot.input.guestNumber, startDate: new Date(snapshot.startDate), endDate: new Date(snapshot.endDate),
@@ -448,7 +554,7 @@ export async function previewPublicOptionAdjustment(reference: string, request: 
                 hourly: service.pricingType === "PER_HOUR",
                 hours: saved?.pricingType === "PER_HOUR" ? saved.quantity : null,
                 selected: !!saved, courtesyQuantity: saved?.courtesyQuantity ?? 0,
-                required: !!(service.rpaRequired && service.rpaMinPeople && snapshot.input.guestNumber >= service.rpaMinPeople),
+                required: !!(!service.archivedAt && service.rpaRequired && service.rpaMinPeople && snapshot.input.guestNumber >= service.rpaMinPeople),
                 minPeople: service.rpaMinPeople,
             };
         }),
@@ -473,6 +579,7 @@ export async function confirmPublicProposalOption(reference: string, request: z.
     }
 
     return prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM proposal WHERE id = ${proposal.id} FOR UPDATE`;
         const claimed = await tx.proposalOptionSet.updateMany({
             where: { proposalId: proposal.id, publishedRevision: request.revision, selectedOptionId: null },
             data: { selectedOptionId: request.optionId, selectedAt: new Date() },
@@ -503,6 +610,7 @@ export async function confirmPublicProposalOption(reference: string, request: z.
                 extraHourCourtesyQuantity: input.extraHourCourtesyQuantity ?? 0,
                 extraHourPriceCents: input.extraHourPriceCents ?? null,
                 basePrice: quote.basePrice,
+                ...(quote.rentalPricing ? { rentalCategoryId: quote.rentalPricing.categoryId, rentalPricing: quote.rentalPricing } : {}),
                 extraHoursQty: quote.extraHoursQty,
                 extraHourPrice: quote.extraHourPrice,
                 totalAmount: selected.totalAmount,
@@ -510,7 +618,7 @@ export async function confirmPublicProposalOption(reference: string, request: z.
                 discountAmount: selected.discountAmount,
                 proposalServices: {
                     deleteMany: {},
-                    create: selected.services.map(({ name, imageUrl, description, ...line }) => line),
+                    create: selected.services.map(({ name, imageUrl, description, ...line }) => ({ ...line, serviceName: name })),
                 },
                 histories: { create: { action: `Cliente escolheu "${input.name}" na versão ${request.revision} do orçamento.` } },
             },

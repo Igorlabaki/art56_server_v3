@@ -125,6 +125,16 @@ function publicData(record: VenueLinkRecord, rows = rowsOf(record), shareHost: s
     };
 }
 
+function editableLinkData(record: VenueLinkRecord, rows: VenueLinkRow[], shareHost: string | null) {
+    const source = sourceOf(record);
+    const linkHrefs: Partial<Record<VenueLinkKind, string>> = {};
+    for (const row of rows) {
+        const href = venueLinkHref(record.name, row, source, shareHost);
+        if (href) linkHrefs[row.kind] = href;
+    }
+    return { usedKinds: rows.map((row) => row.kind), linkHrefs };
+}
+
 class GetVenueLinksUseCase {
     constructor(
         private readonly links: VenueLinkRepository,
@@ -144,7 +154,7 @@ class GetVenueLinksUseCase {
         const data = {
             ...publicData(record, rows, shareHost),
             canReorder,
-            ...(canReorder ? { usedKinds: rows.map((row) => row.kind) } : {}),
+            ...(canReorder ? editableLinkData(record, rows, shareHost) : {}),
         };
         return {
             success: true as const,
@@ -228,6 +238,7 @@ class CreateVenueLinkUseCase {
     constructor(
         private readonly links: VenueLinkRepository,
         private readonly permission: VenueSiteEditPermission = denySite,
+        private readonly domains: Pick<VenueDomainRepository, "listByVenue"> | null = null,
     ) {}
 
     async execute(userId: string | null, venueKey: string, kind: VenueLinkKind, url: string | null, visible = true) {
@@ -243,11 +254,12 @@ class CreateVenueLinkUseCase {
         }
         const next = createVenueLink(loaded.rows, kind, url, loaded.record.name, loaded.source, visible);
         if (next === loaded.rows) throw new HttpBadRequestError("Essa rede ja existe.");
+        const shareHost = this.domains ? shareHostname(await this.domains.listByVenue(loaded.record.id)) : null;
         await this.links.replace(loaded.record.id, next);
         const data = {
-            ...publicData(loaded.record, next),
+            ...publicData(loaded.record, next, shareHost),
             canReorder: true as const,
-            usedKinds: next.map((row) => row.kind),
+            ...editableLinkData(loaded.record, next, shareHost),
         };
         return {
             success: true as const,

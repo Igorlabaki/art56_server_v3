@@ -19,6 +19,9 @@ import { resolveEventCategory } from "../../../functions/event-category";
 import { assertChosenServiceHours, quoteServiceLines, serviceCourtesyMap, serviceHoursMap, sumServiceQuote } from "../../../functions/quote-service-lines";
 import { assertCourtesyAllowed, CourtesyAuthorizer } from "../proposal-quote-authorizer";
 import { NO_DISCOUNT } from "../../../functions/proposal-discount";
+import { parseWallClockDateParts } from "../../../functions/wall-clock-datetime";
+import { updateProposalPerPersonRequestParams } from "../../../zod/proposal/update-proposal-per-person-params-schema";
+import type { UpdateProposalPerPersonUseCase } from "../update-proposal-per-person/use-case-update-proposal-per-person";
 
 class UpdateProposalPerDayUseCase {
     constructor(
@@ -29,6 +32,7 @@ class UpdateProposalPerDayUseCase {
         private proposalRepository: ProposalRepositoryInterface,
         private goalRepository: GoalRepositoryInterface,
         private courtesyAuthorizer?: CourtesyAuthorizer,
+        private updateCategorized?: Pick<UpdateProposalPerPersonUseCase, "execute">,
     ) { }
 
     async execute(param: UpdateProposalPerDayRequestParams, authUserId: string | null = null) {
@@ -38,6 +42,22 @@ class UpdateProposalPerDayUseCase {
 
         if (!proposal) {
             throw new HttpResourceNotFoundError("Orcamento")
+        }
+        if (param.data.rentalCategoryId || proposal.rentalCategoryId) {
+            if (!this.updateCategorized) throw new HttpBadRequestError("Use o editor de orçamento para alterar a categoria.");
+            const iso = (value: string) => {
+                const { year, month, day } = parseWallClockDateParts(value);
+                return `${year}-${month}-${day}`;
+            };
+            return this.updateCategorized.execute(updateProposalPerPersonRequestParams.parse({
+                proposalId: param.proposalId,
+                data: {
+                    ...param.data,
+                    type: param.data.rentalCategoryId ? param.data.type : proposal.type,
+                    eventCategory: param.data.eventCategory ?? proposal.eventCategory,
+                    startDay: iso(param.data.startDay), endDay: iso(param.data.endDay),
+                },
+            }), authUserId);
         }
         if (proposal.optionSet?.publishedRevision || (proposal.optionSet?.draftOptionCount ?? 0) > 1) {
             throw new HttpBadRequestError("Use Gerenciar opções para alterar a composição do orçamento.");

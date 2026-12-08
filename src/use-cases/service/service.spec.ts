@@ -67,6 +67,7 @@ class FakeServiceRepository implements ServiceRepositoryInterface {
 
     async getByVenueId() { return []; }
     async list() { return []; }
+    async listApprovedServiceLinks() { return []; }
     async listForQuote() { return []; }
 }
 

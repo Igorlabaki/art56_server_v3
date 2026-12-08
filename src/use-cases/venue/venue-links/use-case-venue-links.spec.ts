@@ -386,16 +386,24 @@ describe("criar link na pagina publica", () => {
             url: expect.stringContaining("instagram.com/ar756_"),
         });
         expect(created.data.links).toEqual([]);
+        expect(created.data.linkHrefs).toEqual({ INSTAGRAM: "https://www.instagram.com/ar756_/" });
         expect(Object.keys(replaced[0] ?? {})).toEqual(["rows"]);
     });
 
-    it("GET sem usuario nao traz usedKinds e com permissao traz o oculto", async () => {
-        const hidden = record([{ kind: "INSTAGRAM", url: "https://www.instagram.com/ar756_/", visible: false, position: 0 }]);
+    it("GET fornece destinos ocultos apenas para quem pode editar o site", async () => {
+        const hidden = record([
+            { kind: "INSTAGRAM", url: "https://www.instagram.com/ar756_/", visible: false, position: 0 },
+            { kind: "EMAIL", url: "created", visible: false, position: 1 },
+        ]);
         const guest = await new GetVenueLinksUseCase(store(hidden).links, allowSite).execute("AR756", null);
+        const viewer = await new GetVenueLinksUseCase(store(hidden).links, denySite).execute("AR756", "user-1");
         const editor = await new GetVenueLinksUseCase(store(hidden).links, allowSite).execute("AR756", "user-1");
         expect(guest.data).not.toHaveProperty("usedKinds");
+        expect(guest.data).not.toHaveProperty("linkHrefs");
+        expect(viewer.data).not.toHaveProperty("linkHrefs");
         expect(guest.data.links).toEqual([]);
-        expect(editor.data.usedKinds).toEqual(["INSTAGRAM"]);
+        expect(editor.data.usedKinds).toEqual(["INSTAGRAM", "EMAIL"]);
+        expect(editor.data.linkHrefs).toEqual({ INSTAGRAM: "https://www.instagram.com/ar756_/" });
         expect(editor.data.links).toEqual([]);
     });
 });
