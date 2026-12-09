@@ -1,3 +1,4 @@
+import db from "../../../services/prisma-client"
 import { Request, Response } from 'express';
 import { handleErrors } from '../../../errors/error-handler';
 import { ListExpensesUseCase } from './use-case-list-expense';
@@ -14,7 +15,11 @@ class ListExpenseController {
       // Esperar a execução do caso de uso
       const response = await this.listExpensesUseCase.execute(query);
       // Retornar o token
-      return resp.status(200).json(response);
+      const links=await db.taskExpense.findMany({where:{venueId:query.venueId,task:{venueId:query.venueId}},select:{expenseId:true,task:{select:{id:true,title:true}}}})
+      const byExpense=new Map(links.map(l=>[l.expenseId,l.task]))
+      return resp.status(200).json({...response,data:{expenseList:response.data.expenseList?.map(e=>({
+        ...e,linkedToTask:byExpense.has(e.id),task:resp.locals.access.view?byExpense.get(e.id):undefined
+      }))}});
 
     } catch (error) {
       // Chamar o handleErrors para formatar o erro

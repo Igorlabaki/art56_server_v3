@@ -444,7 +444,79 @@ model ProposalCost {
   @@map("proposalCost")
 }
 
+model VenueTask {
+  id String @id @default(cuid())
+  venueId String
+  venue Venue @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  title String @db.VarChar(160)
+  description String? @db.Text
+  category String?
+  priority Int @default(2)
+  assigneeId String?
+  eventId String?
+  due String? @db.Char(10)
+  estimate Int?
+  status String @default("PENDING")
+  cost String @default("UNKNOWN")
+  createdBy String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  completedAt DateTime?
+  completedBy String?
+  archived Boolean @default(false)
+  version Int @default(0)
+  links TaskExpense[]
+  history TaskChange[]
+  files TaskFile[]
+  @@index([venueId, archived, status, due])
+  @@index([venueId, assigneeId])
+  @@index([venueId, eventId])
+  @@map("venue_task")
+}
+
+model TaskExpense {
+  expenseId String @id
+  expense Expense @relation(fields: [expenseId], references: [id], onDelete: Cascade)
+  taskId String
+  task VenueTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  venueId String
+  actor String
+  createdAt DateTime @default(now())
+  @@index([taskId])
+  @@index([venueId])
+  @@map("task_expense")
+}
+
+model TaskChange {
+  id String @id @default(cuid())
+  taskId String
+  task VenueTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  venueId String
+  actor String
+  label String
+  createdAt DateTime @default(now())
+  operation String? @db.VarChar(64)
+  digest String? @db.Char(64)
+  @@unique([venueId, operation])
+  @@index([taskId, createdAt])
+  @@map("task_change")
+}
+
+model TaskFile {
+  id String @id @default(cuid())
+  taskId String
+  task VenueTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  name String
+  mime String
+  bytes Bytes @db.MediumBlob
+  receiptExpenseId String?
+  createdAt DateTime @default(now())
+  @@index([taskId])
+  @@map("task_file")
+}
+
 model Expense {
+  taskLink TaskExpense?
   id            String          @id @default(cuid())
   name          String
   description   String?
@@ -523,6 +595,7 @@ model GoogleCalendarIntegration {
 }
 
 model Venue {
+  tasks VenueTask[]
   id                     String                @id @default(uuid())
   name                   String                @unique
   description            String?               @db.LongText

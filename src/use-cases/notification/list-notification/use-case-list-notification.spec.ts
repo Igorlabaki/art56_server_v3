@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { Notification, NotificationType } from "@prisma/client";
+import { DateEventType, Notification, NotificationType } from "@prisma/client";
 import { handleErrors } from "../../../errors/error-handler";
 import { NotificationListDbQuery, NotificationRepositoryInterface } from "../../../repositories/interface/notification-repository-interface";
-import { notificationSummaryWheres, proposalNotificationWindows } from "../../../repositories/in-prisma/notification-in-prisma-repository";
+import { notificationSummaryWheres } from "../../../repositories/in-prisma/notification-in-prisma-repository";
 import { listNotificationRequestQuerySchema } from "../../../zod/notification/list-notification-query-schema";
 import { ListNotificationsUseCase } from "./use-case-list-notification";
 
@@ -39,10 +39,14 @@ function matches(item: Row, query: NotificationListDbQuery) {
   return true;
 }
 
-function harness(rows: Row[]) {
+function harness(rows: Row[], dates?: { proposals?: { id: string; startDate: Date; endDate: Date }[]; events?: { venueId: string; proposalId: string | null; type: DateEventType; startDate: Date; endDate: Date }[]; fail?: boolean }) {
   const listCalls: NotificationListDbQuery[] = [];
   const summaryCalls: NotificationListDbQuery[] = [];
   const repository = {
+    proposalDateContext: vi.fn(async () => {
+      if (dates?.fail) throw new Error("agenda indisponivel");
+      return { proposals: dates?.proposals ?? [], events: dates?.events ?? [] };
+    }),
     list: vi.fn(async (query: NotificationListDbQuery) => {
       listCalls.push(query);
       const all = rows
@@ -59,23 +63,15 @@ function harness(rows: Row[]) {
       const inWindow = (item: Row, fromDays: number, toDays = 0) =>
         item.createdAt.getTime() >= now - fromDays * DAY_MS && (toDays === 0 || item.createdAt.getTime() < now - toDays * DAY_MS);
       const unreadBlocked = query.isRead === true;
-      const proposalsBlocked = query.type !== undefined && query.type !== NotificationType.PROPOSAL;
-      const { todayStart, todayEnd, yesterdayStart } = proposalNotificationWindows(new Date(now));
-      const proposalsBetween = (start: Date, end: Date) =>
-        proposalsBlocked
-          ? 0
-          : all.filter((item) => item.type === NotificationType.PROPOSAL && item.createdAt >= start && item.createdAt < end).length;
       return {
         unread: unreadBlocked ? 0 : all.filter((item) => !item.isRead).length,
         last1Day: all.filter((item) => inWindow(item, 1)).length,
         last7Days: all.filter((item) => inWindow(item, 7)).length,
         last30Days: all.filter((item) => inWindow(item, 30)).length,
-        proposalsToday: proposalsBetween(todayStart, todayEnd),
         previous: {
           last1Day: all.filter((item) => inWindow(item, 2, 1)).length,
           last7Days: all.filter((item) => inWindow(item, 14, 7)).length,
           last30Days: all.filter((item) => inWindow(item, 60, 30)).length,
-          proposalsToday: proposalsBetween(yesterdayStart, todayStart),
         },
       };
     }),
@@ -123,7 +119,7 @@ describe("listar notificacoes", () => {
     expect(summaryCalls[0]).toMatchObject({ venueId: "venue-1" });
   });
 
-  it("type VISIT zera orcamentos de hoje e isRead true zera nao lidas", async () => {
+  it("tipo VISIT conta nas ultimas 24 horas e isRead true zera nao lidas", async () => {
     const now = new Date();
     const { useCase } = harness([
       row(1, { type: NotificationType.VISIT, isRead: false, createdAt: now }),
@@ -132,91 +128,79 @@ describe("listar notificacoes", () => {
     const visits = await useCase.execute({ venueId: "venue-1", type: "VISIT", page: 1, summary: true });
     const read = await useCase.execute({ venueId: "venue-1", isRead: true, page: 1, summary: true });
 
-    expect(visits.data.summary?.proposalsToday).toBe(0);
+    expect(visits.data.summary?.last1Day).toBe(1);
+    expect(visits.data.summary).not.toHaveProperty("proposalsToday");
     expect(visits.data.summary?.unread).toBe(1);
     expect(read.data.summary?.unread).toBe(0);
-    expect(read.data.summary?.proposalsToday).toBe(1);
+    expect(read.data.summary?.last1Day).toBe(1);
   });
 
-  it("janelas de 7 e 30 dias seguem rolantes e orcamentos de hoje usam o dia civil de Sao Paulo", async () => {
+  it("janelas de 1, 7 e 30 dias seguem rolantes", async () => {
     const now = new Date("2026-12-08T02:30:00.000Z");
     const wheres = notificationSummaryWheres({ venueId: "venue-1" }, now);
     expect(wheres.last1Day.createdAt).toEqual({ gte: new Date(now.getTime() - DAY_MS) });
     expect(wheres.last7Days.createdAt).toEqual({ gte: new Date(now.getTime() - 7 * DAY_MS) });
     expect(wheres.last30Days.createdAt).toEqual({ gte: new Date(now.getTime() - 30 * DAY_MS) });
-    expect(wheres.proposalsToday).toMatchObject({
-      type: "PROPOSAL",
-      createdAt: { gte: new Date("2026-12-07T03:00:00.000Z"), lt: new Date("2026-12-08T03:00:00.000Z") },
-    });
-    const midnight = notificationSummaryWheres({ venueId: "venue-1" }, new Date("2026-12-08T03:00:00.000Z"));
-    expect(midnight.proposalsToday).toMatchObject({
-      createdAt: { gte: new Date("2026-12-08T03:00:00.000Z"), lt: new Date("2026-12-09T03:00:00.000Z") },
-    });
-    expect(notificationSummaryWheres({ venueId: "venue-1", type: "VISIT" }, now).proposalsToday).toBeNull();
+    expect(wheres).not.toHaveProperty("proposalsToday");
+    expect(notificationSummaryWheres({ venueId: "venue-1", type: "VISIT" }, now).last1Day).toMatchObject({ type: "VISIT" });
     expect(notificationSummaryWheres({ venueId: "venue-1", isRead: true }, now).unread).toBeNull();
   });
 
-  it("janelas anteriores de 7 e 30 dias encostam nas atuais sem sobrepor e ontem e o dia civil anterior", () => {
+  it("janelas anteriores de 1, 7 e 30 dias encostam nas atuais sem sobrepor", () => {
     const now = new Date("2026-12-08T02:30:00.000Z");
     const ago = (days: number) => new Date(now.getTime() - days * DAY_MS);
     const { previous } = notificationSummaryWheres({ venueId: "venue-1" }, now);
     expect(previous.last1Day.createdAt).toEqual({ gte: ago(2), lt: ago(1) });
     expect(previous.last7Days.createdAt).toEqual({ gte: ago(14), lt: ago(7) });
     expect(previous.last30Days.createdAt).toEqual({ gte: ago(60), lt: ago(30) });
-    expect(previous.proposalsToday).toMatchObject({
-      type: "PROPOSAL",
-      createdAt: { gte: new Date("2026-12-06T03:00:00.000Z"), lt: new Date("2026-12-07T03:00:00.000Z") },
-    });
+    expect(previous).not.toHaveProperty("proposalsToday");
   });
 
-  it("janelas anteriores carregam busca, tipo e leitura; tipo fora de orcamento zera orcamentos anteriores", () => {
+  it("janelas anteriores carregam busca, tipo e leitura", () => {
     const now = new Date("2026-11-05T12:00:00.000Z");
     const filtered = notificationSummaryWheres({ venueId: "venue-1", q: "ana", type: "PROPOSAL", isRead: false }, now).previous;
-    for (const where of [filtered.last1Day, filtered.last7Days, filtered.last30Days, filtered.proposalsToday]) {
+    for (const where of [filtered.last1Day, filtered.last7Days, filtered.last30Days]) {
       expect(where).toMatchObject({ venueId: "venue-1", content: { contains: "ana" }, type: "PROPOSAL", isRead: false });
     }
-    expect(notificationSummaryWheres({ venueId: "venue-1", type: "VISIT" }, now).previous.proposalsToday).toBeNull();
+    expect(notificationSummaryWheres({ venueId: "venue-1", type: "VISIT" }, now).previous.last1Day).toMatchObject({ type: "VISIT" });
   });
 
   it("summary.change compara cada periodo com a janela anterior e devolve null sem base", async () => {
     const now = new Date();
     const at = (days: number) => new Date(now.getTime() - days * DAY_MS + 60_000);
-    const yesterday = new Date(proposalNotificationWindows(now).yesterdayStart.getTime() + 60 * 60 * 1000);
+    const recent = new Date(now.getTime() - 60 * 60 * 1000);
     const { useCase } = harness([
-      ...Array.from({ length: 3 }, (_, index) => row(index + 1, { createdAt: yesterday })),
+      ...Array.from({ length: 3 }, (_, index) => row(index + 1, { createdAt: recent })),
       ...Array.from({ length: 2 }, (_, index) => row(index + 4, { createdAt: at(8) })),
       ...Array.from({ length: 5 }, (_, index) => row(index + 6, { type: NotificationType.VISIT, createdAt: at(40) })),
     ]);
     const response = await useCase.execute({ venueId: "venue-1", page: 1, summary: true });
 
-    const inLast1 = yesterday.getTime() >= now.getTime() - DAY_MS;
-    const inPrev1 = yesterday.getTime() >= now.getTime() - 2 * DAY_MS && yesterday.getTime() < now.getTime() - DAY_MS;
-    const last1Days = inLast1 ? 3 : 0;
-    const previous1 = inPrev1 ? 3 : 0;
-    const last1Change = previous1 === 0 ? null : Math.round(((last1Days - previous1) / previous1) * 100);
-    expect(response.data.summary).toMatchObject({ last1Day: last1Days, last7Days: 3, last30Days: 5, proposalsToday: 0 });
-    expect(response.data.summary?.change).toEqual({ last1Day: last1Change, last7Days: 50, last30Days: 0, proposalsToday: -100 });
+    expect(response.data.summary).toMatchObject({ last1Day: 3, last7Days: 3, last30Days: 5 });
+    expect(response.data.summary).not.toHaveProperty("proposalsToday");
+    expect(response.data.summary?.change).toEqual({ last1Day: null, last7Days: 50, last30Days: 0 });
     expect(response.data.summary).not.toHaveProperty("previous");
   });
 
-  it("orcamentos de hoje nao seguem a janela de 30 dias e outro tipo zera os dois lados", async () => {
+  it("tipo diferente de orcamento nao zera as ultimas 24 horas", async () => {
     const now = new Date();
     const at = (days: number) => new Date(now.getTime() - days * DAY_MS + 60_000);
     const rows = [
       ...Array.from({ length: 4 }, (_, index) => row(index + 1, { createdAt: at(2) })),
       ...Array.from({ length: 2 }, (_, index) => row(index + 5, { createdAt: at(45) })),
-      row(7, { type: NotificationType.VISIT, createdAt: at(2) }),
+      row(7, { type: NotificationType.VISIT, createdAt: new Date(now.getTime() - 60_000) }),
     ];
     const { useCase } = harness(rows);
     const proposals = await useCase.execute({ venueId: "venue-1", type: "PROPOSAL", page: 1, summary: true });
     const visits = await useCase.execute({ venueId: "venue-1", type: "VISIT", page: 1, summary: true });
 
     expect(proposals.data.summary?.last30Days).toBe(4);
-    expect(proposals.data.summary?.proposalsToday).toBe(0);
+    expect(proposals.data.summary?.last1Day).toBe(0);
     expect(proposals.data.summary?.change.last30Days).toBe(100);
-    expect(proposals.data.summary?.change.proposalsToday).toBeNull();
-    expect(visits.data.summary?.proposalsToday).toBe(0);
-    expect(visits.data.summary?.change.proposalsToday).toBeNull();
+    expect(proposals.data.summary?.change.last1Day).toBe(-100);
+    expect(visits.data.summary?.last1Day).toBe(1);
+    expect(visits.data.summary).not.toHaveProperty("proposalsToday");
+    expect(visits.data.summary?.change).not.toHaveProperty("proposalsToday");
   });
 
   it("summary sem pagina responde 400 e sem pagina devolve no maximo 25", async () => {
@@ -233,6 +217,44 @@ describe("listar notificacoes", () => {
     } catch (error) {
       expect(handleErrors(error).statusCode).toBe(400);
     }
+  });
+
+  it("orcamento com data livre ou ocupada recebe a tag e visita fica sem", async () => {
+    const slot = (day: number) => ({
+      startDate: new Date(Date.UTC(2027, 1, day, 18)),
+      endDate: new Date(Date.UTC(2027, 1, day + 1, 2)),
+    });
+    const free = slot(6);
+    const busy = slot(13);
+    const own = slot(20);
+    const { useCase, repository } = harness([
+      row(1, { proposalId: "free" }),
+      row(2, { proposalId: "busy" }),
+      row(3, { proposalId: "own" }),
+      row(4, { type: NotificationType.VISIT, proposalId: "free" }),
+      row(5, { proposalId: null }),
+    ], {
+      proposals: [
+        { id: "free", ...free },
+        { id: "busy", ...busy },
+        { id: "own", ...own },
+      ],
+      events: [
+        { venueId: "venue-1", proposalId: "someone", type: DateEventType.EVENT, ...busy },
+        { venueId: "venue-1", proposalId: "own", type: DateEventType.EVENT, ...own },
+      ],
+    });
+    const response = await useCase.execute({ venueId: "venue-1", page: 1, summary: false });
+    const status = Object.fromEntries(response.data.notificationList.map((item) => [item.id, item.dateAvailability]));
+    expect(status).toEqual({ "n-01": "available", "n-02": "occupied", "n-03": "available", "n-04": null, "n-05": null });
+    expect(repository.proposalDateContext).toHaveBeenCalledWith("venue-1", ["own", "busy", "free"]);
+  });
+
+  it("falha da agenda deixa a lista sem tag", async () => {
+    const { useCase } = harness([row(1)], { fail: true });
+    const response = await useCase.execute({ venueId: "venue-1", page: 1, summary: false });
+    expect(response.data.notificationList).toHaveLength(1);
+    expect(response.data.notificationList[0].dateAvailability).toBeNull();
   });
 
   it("ordem por createdAt desempata por id", async () => {

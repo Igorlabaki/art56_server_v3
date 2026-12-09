@@ -5,7 +5,7 @@ import { resolveExpenseTrafficSource } from "../../../functions/expense-recurren
 
 class CreateExpenseUseCase {
     constructor(
-        private expenseRepository: ExpenseRepositoryInterface,
+        private expenseRepository: Pick<ExpenseRepositoryInterface,"create"|"getByName">,
     ) { }
 
     async execute(params: CreateExpenseRequestParams) {

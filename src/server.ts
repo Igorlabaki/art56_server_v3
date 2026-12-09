@@ -12,6 +12,7 @@ import { personRoutes } from "./router/person";
 import { clauseRoutes } from "./router/clause";
 import { contactRoutes } from "./router/contact";
 import { serviceRoutes } from "./router/service";
+import { taskRoutes } from "./router/tasks";
 import { expenseRoutes } from "./router/expense";
 import { paymentRoutes } from "./router/payment";
 import { proposalRoutes } from "./router/proposal";
@@ -65,6 +66,7 @@ app.use('/owner', ownerRoutes)
 app.use('/person', personRoutes)
 app.use('/clause', clauseRoutes)
 app.use('/service', serviceRoutes)
+app.use('/venues/:venueId/tasks', taskRoutes)
 app.use('/expense', expenseRoutes)
 app.use('/payment', paymentRoutes)
 app.use('/contact', contactRoutes)

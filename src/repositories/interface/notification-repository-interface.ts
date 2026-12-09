@@ -1,4 +1,4 @@
-import { Notification, NotificationType } from "@prisma/client";
+import { DateEventType, Notification, NotificationType } from "@prisma/client";
 import { CreateNotificationRequestParams } from "../../zod/notification/create-notification-params-schema";
 import { DeleteNotificationRequestParamSchema } from "../../zod/notification/delete-notification-param-schema";
 import { GetByidNotificationRequestParamSchema } from "../../zod/notification/get-by-id-notification-param-schema";
@@ -17,12 +17,11 @@ type NotificationPeriodCounts<T> = {
   last1Day: T;
   last7Days: T;
   last30Days: T;
-  proposalsToday: T;
 };
 
 export interface NotificationListSummaryCounts extends NotificationPeriodCounts<number> {
   unread: number;
-  /** Janela anterior de mesmo tamanho: 1, 7 e 30 dias rolantes, e o dia civil anterior para proposalsToday. */
+  /** Janela anterior de mesmo tamanho: 1, 7 e 30 dias rolantes. */
   previous: NotificationPeriodCounts<number>;
 }
 
@@ -32,9 +31,27 @@ export interface NotificationListSummary extends NotificationPeriodCounts<number
   change: NotificationPeriodCounts<number | null>;
 }
 
+export interface NotificationProposalDate {
+  id: string;
+  startDate: Date;
+  endDate: Date;
+}
+
+export interface NotificationAgendaEvent {
+  venueId: string;
+  proposalId: string | null;
+  type: DateEventType;
+  startDate: Date;
+  endDate: Date;
+}
+
 export interface NotificationRepositoryInterface {
   create: (params: CreateNotificationRequestParams) => Promise<Notification | null>
   list: (params: NotificationListDbQuery) => Promise<{ items: Notification[]; total: number }>
+  proposalDateContext: (venueId: string, proposalIds: string[]) => Promise<{
+    proposals: NotificationProposalDate[];
+    events: NotificationAgendaEvent[];
+  }>
   summarize: (params: NotificationListDbQuery) => Promise<NotificationListSummaryCounts>
   markUnreadAsRead: (params: { venueId: string; proposalId?: string }) => Promise<number>
   delete: (params: DeleteNotificationRequestParamSchema) => Promise<Notification | null>
