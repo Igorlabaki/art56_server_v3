@@ -9,7 +9,7 @@ import { resolveProposalPeriod } from "../../functions/proposal-period";
 import { calcEventDuration } from "../../functions/calc-event-duration";
 import { applyProposalDiscount, discountPercentValue } from "../../functions/proposal-discount";
 import { quoteServiceLines, storedNegotiatedPrices, storedServiceAddOns, storedServiceAttendance } from "../../functions/quote-service-lines";
-import { formatWallClockTime, wallClockDateIsoFromDate } from "../../functions/wall-clock-datetime";
+import { formatWallClockTime, isPastEventDay, PAST_EVENT_DAY_MESSAGE, wallClockDateIsoFromDate } from "../../functions/wall-clock-datetime";
 import { PrismaUserVenuePermissionRepository } from "../../repositories/in-prisma/user-venue-permission-in-prisma-repository";
 import { PrismaVenueRepository } from "../../repositories/in-prisma/venue-in-prisma-repository";
 import { PrismaServiceRepository } from "../../repositories/in-prisma/service-in-prisma-repository";
@@ -526,7 +526,12 @@ async function adjustedSnapshot(proposal: Proposal, original: Snapshot, change: 
     return snapshots[0];
 }
 
-export async function previewPublicOptionAdjustment(reference: string, request: z.infer<typeof quoteOptionAdjustment>) {
+function assertClientDays(days: string[], now = new Date()) {
+    if (days.some((day) => isPastEventDay(day, now))) throw new HttpBadRequestError(PAST_EVENT_DAY_MESSAGE);
+}
+
+export async function previewPublicOptionAdjustment(reference: string, request: z.infer<typeof quoteOptionAdjustment>, now = new Date()) {
+    if (request.adjustment) assertClientDays([request.adjustment.startDay, request.adjustment.endDay], now);
     const proposal = await publishedProposal(reference);
     const state = proposal.optionSet;
     if (!state?.published || state.publishedRevision !== request.revision || state.selectedOptionId) {
@@ -561,7 +566,10 @@ export async function previewPublicOptionAdjustment(reference: string, request: 
     };
 }
 
-export async function confirmPublicProposalOption(reference: string, request: z.infer<typeof chooseProposalOption>) {
+export async function confirmPublicProposalOption(reference: string, request: z.infer<typeof chooseProposalOption>, now = new Date()) {
+    if (request.reviewedAdjustment) {
+        assertClientDays([request.reviewedAdjustment.input.startDay, request.reviewedAdjustment.input.endDay], now);
+    }
     const proposal = await publishedProposal(reference);
     const state = proposal.optionSet;
     if (!state?.published || state.publishedRevision !== request.revision) {

@@ -16,6 +16,8 @@ import { quoteServiceLines, serviceHoursOverEventMessage, storedNegotiatedPrices
 import { transformDate } from "../../../functions/transform-date";
 import {
     formatWallClockTime,
+    isPastEventDay,
+    PAST_EVENT_DAY_MESSAGE,
     wallClockDateIsoFromDate,
 } from "../../../functions/wall-clock-datetime";
 import { GoalRepositoryInterface } from "../../../repositories/interface/goal-repository-interface";
@@ -56,7 +58,8 @@ class RecalculatePublicProposalUseCase {
         private goalRepository: GoalRepositoryInterface,
     ) { }
 
-    async execute(params: RecalculatePublicProposalParams) {
+    async execute(params: RecalculatePublicProposalParams, now = new Date()) {
+        if (isPastEventDay(params.date, now)) throw new HttpBadRequestError(PAST_EVENT_DAY_MESSAGE);
         const proposal = await this.proposalRepository.getById(params.proposalId);
 
         if (!proposal) {

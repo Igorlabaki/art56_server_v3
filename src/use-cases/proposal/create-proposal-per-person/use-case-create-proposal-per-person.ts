@@ -1,4 +1,4 @@
-import { formatWallClockDateBr } from "../../../functions/wall-clock-datetime";
+import { formatWallClockDateBr, isPastEventDay, PAST_EVENT_DAY_MESSAGE } from "../../../functions/wall-clock-datetime";
 import { transformDate } from "../../../functions/transform-date";
 import { calcCustomTotalAmount } from "../../../functions/calc-custom-total-amount";
 import { calcStandartTotalAmount } from "../../../functions/calc-standart-total-amount";
@@ -36,10 +36,11 @@ class CreateProposalPerPersonUseCase {
         private courtesyAuthorizer?: CourtesyAuthorizer,
     ) { }
 
-    async execute(params: CreateProposalPerPersonRequestParamsSchema, authUserId: string | null = null) {
+    async execute(params: CreateProposalPerPersonRequestParamsSchema, authUserId: string | null = null, now = new Date()) {
         let createProposalPerPersonInDb: CreateProposalInDbParams;
         console.log("cheguei no usecase")
         const { date, endHour, startHour, totalAmountInput, serviceIds, serviceHours, serviceCourtesy, guestNumber, userId, eventCategory, discountPercent, exemptGuestCount, halfGuestCount, extraHourCourtesyQuantity, extraHourPriceCents, negotiatedServicePrices, rentalCategoryId, ...fields } = params
+        if (!authUserId && isPastEventDay(date, now)) throw new HttpBadRequestError(PAST_EVENT_DAY_MESSAGE);
 
         const courtesyByServiceId = serviceCourtesyMap(serviceCourtesy)
         await assertCourtesyAllowed(this.courtesyAuthorizer, authUserId, params.venueId, courtesyByServiceId)

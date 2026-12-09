@@ -3,6 +3,10 @@
  * Ex.: 2026-07-05T11:00:00.000Z significa 05/07/2026 as 11:00.
  */
 
+import { localDateParts } from "./local-date";
+
+export const PAST_EVENT_DAY_MESSAGE = "Escolha a data de hoje ou uma data futura.";
+
 const WEEKDAYS_EN = [
   "sunday",
   "monday",
@@ -122,6 +126,16 @@ export function proposalListRange(input: {
     gte: new Date(Date.UTC(year, month - 1, input.day)),
     lt: new Date(Date.UTC(year, month - 1, input.day + 1)),
   };
+}
+
+export function wallClockTodayIso(now = new Date()): string {
+  const { year, month, day } = localDateParts(now);
+  return `${year}-${pad2(month)}-${pad2(day)}`;
+}
+
+export function isPastEventDay(day: string, now = new Date()): boolean {
+  const parts = parseWallClockDateParts(day);
+  return `${parts.year}-${pad2(parts.month)}-${pad2(parts.day)}` < wallClockTodayIso(now);
 }
 
 export function parseDateOnlyWallClock(date: string): Date {

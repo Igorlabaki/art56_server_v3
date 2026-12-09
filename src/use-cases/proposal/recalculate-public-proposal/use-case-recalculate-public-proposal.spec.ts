@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
+import { PAST_EVENT_DAY_MESSAGE } from "../../../functions/wall-clock-datetime";
 import { RecalculatePublicProposalUseCase } from "./use-case-recalculate-public-proposal";
 
 const HISTORY_ACTION = "Cliente atualizou data, horário e convidados pelo link";
@@ -36,6 +37,8 @@ describe("RecalculatePublicProposalUseCase", () => {
     };
 
     beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(new Date("2026-01-01T15:00:00.000Z"));
         vi.clearAllMocks();
         proposalRepository.getById.mockResolvedValue(sameDay);
         proposalRepository.monthlyRevenueAnalysis.mockResolvedValue(null);
@@ -53,6 +56,19 @@ describe("RecalculatePublicProposalUseCase", () => {
             minimumPricePeriods: [],
             seasonalFee: [],
         });
+    });
+
+    afterEach(() => vi.useRealTimers());
+
+    it("recusa data anterior a hoje sem gravar", async () => {
+        await expect(useCase.execute({
+            proposalId: "proposal-1",
+            date: "2026-12-08",
+            guestNumber: 10,
+            startHour: "14:00",
+            endHour: "18:00",
+        }, new Date("2026-12-09T15:00:00.000Z"))).rejects.toThrow(PAST_EVENT_DAY_MESSAGE);
+        expect(proposalRepository.getById).not.toHaveBeenCalled();
     });
 
     function run(partial: { date?: string; guestNumber?: number; startHour?: string; endHour?: string } = {}) {

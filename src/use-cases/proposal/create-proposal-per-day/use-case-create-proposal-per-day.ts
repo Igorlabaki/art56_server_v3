@@ -1,6 +1,8 @@
 import {
     formatWallClockDateBr,
+    isPastEventDay,
     isWallClockDayInRange,
+    PAST_EVENT_DAY_MESSAGE,
     wallClockMonth,
     wallClockWeekdayEn,
     wallClockYear,
@@ -40,10 +42,13 @@ class CreateProposalPerDayUseCase {
         private courtesyAuthorizer?: CourtesyAuthorizer,
     ) { }
 
-    async execute(params: CreateProposalPerDayRequestParamsSchema, authUserId: string | null = null) {
+    async execute(params: CreateProposalPerDayRequestParamsSchema, authUserId: string | null = null, now = new Date()) {
         let createProposalPerDayInDb: CreateProposalInDbParams;
 
         const { startDay, endDay, endHour, startHour, totalAmountInput, serviceIds, serviceHours, serviceCourtesy, guestNumber, userId, eventCategory, rentalCategoryId, ...fields } = params
+        if (!authUserId && [startDay, endDay].some((day) => isPastEventDay(day, now))) {
+            throw new HttpBadRequestError(PAST_EVENT_DAY_MESSAGE);
+        }
 
         const courtesyByServiceId = serviceCourtesyMap(serviceCourtesy)
         await assertCourtesyAllowed(this.courtesyAuthorizer, authUserId, params.venueId, courtesyByServiceId)

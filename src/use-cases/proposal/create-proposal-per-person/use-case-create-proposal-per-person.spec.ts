@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
 import { SERVICE_HOURS_MESSAGE } from "../../../functions/quote-service-lines";
 import { EVENT_CATEGORY_MESSAGE } from "../../../functions/event-category";
@@ -9,6 +9,13 @@ import { updateProposalPerPersonRequestParams } from "../../../zod/proposal/upda
 import { HttpForbiddenError } from "../../../errors/errors-type/http-forbidden-error";
 import { HttpTokenError } from "../../../errors/errors-type/http-token-error";
 import { courtesyAuthorizer, OWNER_ID, STRANGER_ID } from "../courtesy-authorizer.test-helper";
+import { PAST_EVENT_DAY_MESSAGE } from "../../../functions/wall-clock-datetime";
+
+beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-01-01T15:00:00.000Z"));
+});
+afterEach(() => vi.useRealTimers());
 
 const venue = { id: "venue-1", organizationId: "org-1" };
 const saved = {
@@ -44,6 +51,22 @@ const base = {
     type: "BARTER" as const,
     trafficSource: "OTHER" as const,
 };
+
+describe("data do cliente", () => {
+    const now = new Date("2026-12-09T15:00:00.000Z");
+
+    it("sem login recusa o dia anterior a hoje", async () => {
+        const { useCase, proposalRepository } = build([]);
+        await expect(useCase.execute({ ...base, date: "2026-12-08", serviceIds: [] }, null, now)).rejects.toThrow(PAST_EVENT_DAY_MESSAGE);
+        expect(proposalRepository.createPerPerson).not.toHaveBeenCalled();
+    });
+
+    it("o dono autenticado grava data passada", async () => {
+        const { useCase, proposalRepository } = build([]);
+        await useCase.execute({ ...base, date: "2026-12-08", serviceIds: [] }, OWNER_ID, now);
+        expect(proposalRepository.createPerPerson).toHaveBeenCalled();
+    });
+});
 
 describe("horas na criacao por pessoa", () => {
     it("servico por hora com 3 horas grava quantidade 3", async () => {

@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HttpForbiddenError } from "../../errors/errors-type/http-forbidden-error";
+import { PAST_EVENT_DAY_MESSAGE } from "../../functions/wall-clock-datetime";
 
 const db = vi.hoisted(() => ({
     proposal: { findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), update: vi.fn() },
@@ -12,6 +13,7 @@ const db = vi.hoisted(() => ({
     quote: vi.fn(),
     assertCanEdit: vi.fn(),
     $transaction: vi.fn(),
+    $queryRaw: vi.fn(),
 }));
 
 vi.mock("../../services/prisma-client", () => ({ default: db }));
@@ -131,6 +133,19 @@ describe("opções publicadas", () => {
         await expect(confirmPublicProposalOption(proposalId, choice)).resolves.toEqual({ selectedOptionId: optionId });
         db.proposalOptionSet.findUnique.mockResolvedValue({ publishedRevision: 2, selectedOptionId: randomUUID() });
         await expect(confirmPublicProposalOption(proposalId, choice)).rejects.toMatchObject({ statusCode: 409 });
+        expect(db.proposal.update).not.toHaveBeenCalled();
+    });
+
+    it("recusa ajuste do cliente em dia anterior a hoje", async () => {
+        const now = new Date("2026-12-09T15:00:00.000Z");
+        const input = { startDay: "2026-12-08", endDay: "2026-12-08", startHour: "16:00", endHour: "22:00", guestNumber: 60 };
+        await expect(previewPublicOptionAdjustment(proposalId, {
+            revision: 2, optionId, adjustment: input,
+        }, now)).rejects.toMatchObject({ statusCode: 400, message: PAST_EVENT_DAY_MESSAGE });
+        await expect(confirmPublicProposalOption(proposalId, {
+            ...choice, reviewedAdjustment: { input, key: "qualquer" },
+        }, now)).rejects.toMatchObject({ statusCode: 400, message: PAST_EVENT_DAY_MESSAGE });
+        expect(db.proposal.findUnique).not.toHaveBeenCalled();
         expect(db.proposal.update).not.toHaveBeenCalled();
     });
 

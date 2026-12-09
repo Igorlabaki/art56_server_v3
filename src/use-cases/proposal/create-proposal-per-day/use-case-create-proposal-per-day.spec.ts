@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
 import { SERVICE_HOURS_MESSAGE } from "../../../functions/quote-service-lines";
 import { EVENT_CATEGORY_MESSAGE } from "../../../functions/event-category";
@@ -7,6 +7,13 @@ import { updateProposalPerDayRequestParams } from "../../../zod/proposal/update-
 import { HttpForbiddenError } from "../../../errors/errors-type/http-forbidden-error";
 import { HttpTokenError } from "../../../errors/errors-type/http-token-error";
 import { courtesyAuthorizer, OWNER_ID, STRANGER_ID } from "../courtesy-authorizer.test-helper";
+import { PAST_EVENT_DAY_MESSAGE } from "../../../functions/wall-clock-datetime";
+
+beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-01-01T15:00:00.000Z"));
+});
+afterEach(() => vi.useRealTimers());
 
 const venue = { id: "venue-1", organizationId: "org-1" };
 const saved = {
@@ -45,6 +52,26 @@ const base = {
     type: "BARTER" as const,
     trafficSource: "OTHER" as const,
 };
+
+describe("data do cliente na diaria", () => {
+    const now = new Date("2026-12-09T15:00:00.000Z");
+
+    it("sem login recusa check-in anterior a hoje", async () => {
+        const { useCase, proposalRepository } = build([]);
+        await expect(useCase.execute({
+            ...base, serviceIds: [], startDay: "2026-12-08", endDay: "2026-12-10",
+        }, null, now)).rejects.toThrow(PAST_EVENT_DAY_MESSAGE);
+        expect(proposalRepository.createPerDay).not.toHaveBeenCalled();
+    });
+
+    it("o dono autenticado grava check-in passado", async () => {
+        const { useCase, proposalRepository } = build([]);
+        await useCase.execute({
+            ...base, serviceIds: [], startDay: "2026-12-08", endDay: "2026-12-08",
+        }, OWNER_ID, now);
+        expect(proposalRepository.createPerDay).toHaveBeenCalled();
+    });
+});
 
 describe("categoria do evento na criacao por dia", () => {
     it("permuta grava categoria nula mesmo recebendo uma", async () => {

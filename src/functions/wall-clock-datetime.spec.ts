@@ -4,13 +4,26 @@ import {
   formatWallClockDateBr,
   formatWallClockGoogleDateTime,
   formatWallClockTime,
+  isPastEventDay,
   isWallClockDayInRange,
   parseDateOnlyWallClock,
   wallClockDateIsoFromDate,
+  wallClockTodayIso,
   wallClockWeekdayEn,
 } from "./wall-clock-datetime";
 
 const ELEVEN = "2026-07-05T11:00:00.000Z";
+
+describe("dia do cliente", () => {
+  const evening = new Date("2026-12-10T01:00:00.000Z");
+
+  it("hoje em Sao Paulo ainda e 9 de dezembro quando o UTC ja virou o dia", () => {
+    expect(wallClockTodayIso(evening)).toBe("2026-12-09");
+    expect(isPastEventDay("2026-12-09", evening)).toBe(false);
+    expect(isPastEventDay("09/12/2026", evening)).toBe(false);
+    expect(isPastEventDay("2026-12-08", evening)).toBe(true);
+  });
+});
 
 describe("transformDate", () => {
   it("grava 11:00 e 11:00 no mesmo dia a partir de YYYY-MM-DD", () => {
