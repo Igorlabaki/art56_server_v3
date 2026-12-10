@@ -1,5 +1,5 @@
 import { Prisma, PrismaClient, Proposal } from "@prisma/client"
-import { AdsReportProposalRow, EventOriginReportRow, EventProfileReportRow, LeadTimeReportRow, ListProposalDbQuery, ProposalListDailyBucket, ProposalListRow, ProposalWindowQuery, ReportProposalWhere, ServiceAdherenceReportRow, VisitStudyComparisonQuery, VisitStudyComparisonRow, VisitStudyLinkedQuery, VisitStudyLinkedRow } from "../interface/proposal-repository-interface";
+import { AdsReportProposalRow, EventOriginReportRow, EventProfileReportRow, LeadTimeReportRow, ListProposalDbQuery, ProposalListDailyBucket, ProposalListRow, ProposalReferralRead, ProposalWindowQuery, ReportProposalWhere, ServiceAdherenceReportRow, VisitStudyComparisonQuery, VisitStudyComparisonRow, VisitStudyLinkedQuery, VisitStudyLinkedRow } from "../interface/proposal-repository-interface";
 import { UpdateProposalInDbParam } from "../../zod/proposal/update-proposal-in-db-params-schema";
 import { CreateProposalInDbParams, ImageChoiceUpdate, MonthlyRevenueAnalysisParams, MonthProposalDataCount, ProposalPresentationRecord, ProposalRepositoryInterface, ProposalWithRelations, TrafegoCountResponse, TrafficSourceTypes, UpdateProposalServices, VenueImagesForChoice, VenueImagesForReorder } from "../interface/proposal-repository-interface"
 import { GetTrafficCountVenueDbSchema } from "../../zod/venue/get-venue-traffic-count-db-schema";
@@ -14,15 +14,60 @@ import { reportYearRange } from "../../functions/report-year-range";
 import { eventCategoryCounts } from "../../functions/event-category";
 import { createWithUniquePublicCode, proposalPublicLookup, resolveProposalId } from "../../functions/proposal-public-key";
 import { proposalServiceWrite, syncProposalServiceIds } from "../../functions/proposal-service-sync";
+import { HttpBadRequestError } from "../../errors/errors-type/htttp-bad-request-error";
+import { HttpConflictError } from "../../errors/errors-type/htttp-conflict-error";
+import { HttpUnavailableError } from "../../errors/errors-type/http-unavailable-error";
+import { attributionWanted, commercialParams, loadReplay, readOrigin, saveSnapshot } from "../../use-cases/partners/attribute";
+import { partnerWritesEnabled } from "../../functions/partner-activation";
+import { assertProposalHistoryKept, protectClosedCommission } from "../../use-cases/partners/protect";
+
+const LIST_SECRET_KEYS = ["rateBps", "secretHash", "partnerLabel", "secret", "publicDigest"] as const;
+
+function partnerProposalWhere(query: { venueId: string; partnerContactId?: string; sellerId?: string }) {
+  if (!query.partnerContactId && !query.sellerId) return {};
+  return {
+    referral: {
+      is: {
+        venueId: query.venueId,
+        partnership: {
+          is: { venueId: query.venueId, ...(query.sellerId ? { id: query.sellerId } : {}), ...(query.partnerContactId ? { contactId: query.partnerContactId } : {}) },
+        },
+      },
+    },
+  };
+}
+
+function pushPartnerSql(filters: Prisma.Sql[], venueId: string, partnerContactId?: string, sellerId?: string) {
+  if (!partnerContactId && !sellerId) return;
+  filters.push(Prisma.sql`EXISTS (
+    SELECT 1 FROM \`referral\` r
+    INNER JOIN \`partnership\` s ON s.\`id\` = r.\`partnershipId\`
+    WHERE r.\`proposalId\` = \`proposal\`.\`id\`
+      AND r.\`venueId\` = ${venueId}
+      AND s.\`venueId\` = ${venueId}
+      ${partnerContactId ? Prisma.sql`AND s.\`contactId\` = ${partnerContactId}` : Prisma.empty}
+      ${sellerId ? Prisma.sql`AND s.\`id\` = ${sellerId}` : Prisma.empty}
+  )`);
+}
+
+function withoutListSecrets(row: ProposalListRow): ProposalListRow {
+  const copy = { ...row } as ProposalListRow & Record<string, unknown>;
+  for (const key of LIST_SECRET_KEYS) delete copy[key];
+  return copy;
+}
+
 export class PrismaProposalRepository implements ProposalRepositoryInterface {
 
   constructor(private readonly prisma: PrismaClient) { }
 
   async createPerPerson(params: CreateProposalInDbParams): Promise<Proposal | null> {
-
-    const { serviceIds, serviceLines, venueId, rentalPricing, ...rest } = params
-
-    return createWithUniquePublicCode((publicCode) => this.prisma.proposal.create({
+    const {
+      serviceIds, serviceLines, venueId, rentalPricing,
+      referralCode: _referralCode, submissionKey: _submissionKey, attributionRequestHash: _requestHash,
+      ...rest
+    } = commercialParams(params)
+    void _referralCode; void _submissionKey; void _requestHash;
+    return this.persistProposal(params, (db, publicCode) => db.proposal.create({
       data: {
         ...rest,
         rentalPricing: rentalPricing && { ...rentalPricing, subtotalCents: Math.round(params.basePrice * 100) },
@@ -42,10 +87,13 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
   }
 
   async createPerDay(params: CreateProposalInDbParams): Promise<Proposal | null> {
-
-    const { serviceIds, serviceLines, rentalPricing, ...rest } = params
-
-    return createWithUniquePublicCode((publicCode) => this.prisma.proposal.create({
+    const {
+      serviceIds, serviceLines, rentalPricing,
+      referralCode: _referralCode, submissionKey: _submissionKey, attributionRequestHash: _requestHash,
+      ...rest
+    } = commercialParams(params)
+    void _referralCode; void _submissionKey; void _requestHash;
+    return this.persistProposal(params, (db, publicCode) => db.proposal.create({
       data: {
         ...rest,
         rentalPricing: rentalPricing && { ...rentalPricing, subtotalCents: Math.round(params.basePrice * 100) },
@@ -59,42 +107,86 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
     }));
   }
 
+  private async persistProposal(
+    params: CreateProposalInDbParams,
+    write: (db: PrismaClient | Prisma.TransactionClient, publicCode: string) => Promise<Proposal>,
+  ): Promise<Proposal | null> {
+    const origin = readOrigin(params);
+    if (!origin || !(await attributionWanted(this.prisma, params.venueId, origin))) {
+      return createWithUniquePublicCode((publicCode) => write(this.prisma, publicCode));
+    }
+    try {
+      const early = await loadReplay(this.prisma, params.venueId, origin);
+      if (early.kind === "hit") return early.proposal;
+      return await createWithUniquePublicCode((publicCode) => this.prisma.$transaction(async (tx) => {
+        const again = await loadReplay(tx, params.venueId, origin);
+        if (again.kind === "hit") return again.proposal;
+        const proposal = await write(tx, publicCode);
+        await saveSnapshot(tx, params.venueId, proposal.id, origin, new Date());
+        return proposal;
+      }));
+    } catch (error) {
+      if (
+        error instanceof HttpConflictError ||
+        error instanceof HttpUnavailableError ||
+        error instanceof HttpBadRequestError
+      ) throw error;
+      const recovered = await loadReplay(this.prisma, params.venueId, origin).catch(() => null);
+      if (recovered?.kind === "hit") return recovered.proposal;
+      throw new HttpUnavailableError("Nao foi possivel gravar o orcamento. Envie de novo.");
+    }
+  }
+
   async update(reference: UpdateProposalInDbParam): Promise<Proposal | null> {
     const { serviceIds, serviceLines, ...rest } = reference.data
     const where = { id: reference.proposalId, ...(reference.expectedUpdatedAt ? { updatedAt: reference.expectedUpdatedAt } : {}) };
     const write = proposalServiceWrite(serviceIds, serviceLines !== undefined)
-    if (write.kind === "replace") {
-      const existing = await this.prisma.proposalService.findMany({
-        where: { proposalId: reference.proposalId },
-        select: { serviceId: true, menu: true, gallery: true, serviceName: true },
-      });
-      return await this.prisma.proposal.update({
+    const run = async (db: Prisma.TransactionClient | PrismaClient) => {
+      if (write.kind === "replace") {
+        const existing = await db.proposalService.findMany({
+          where: { proposalId: reference.proposalId },
+          select: { serviceId: true, menu: true, gallery: true, serviceName: true },
+        });
+        return db.proposal.update({
+          where,
+          data: {
+            ...rest,
+            proposalServices: {
+              deleteMany: {},
+              create: serviceLineRows(serviceLines, serviceIds, existing),
+            },
+          },
+        })
+      }
+      if (write.kind === "preserve") {
+        return db.proposal.update({ where, data: rest })
+      }
+      const currentServiceIds = await this.currentServiceIds(reference.proposalId, db)
+      const { connect, disconnect } = syncProposalServiceIds(currentServiceIds, serviceIds ?? [])
+      return db.proposal.update({
         where,
         data: {
           ...rest,
-          proposalServices: {
-            deleteMany: {},
-            create: serviceLineRows(serviceLines, serviceIds, existing),
-          },
+          proposalServices: this.serviceIdSync(reference.proposalId, connect, disconnect),
         },
       })
     }
-    if (write.kind === "preserve") {
-      return await this.prisma.proposal.update({
-        where,
-        data: rest,
-      })
-    }
+    return this.withCommissionGuard(reference.proposalId, {
+      ...rest,
+      servicesChanged: serviceIds !== undefined || serviceLines !== undefined,
+    }, run)
+  }
 
-    const currentServiceIds = await this.currentServiceIds(reference.proposalId)
-    const { connect, disconnect } = syncProposalServiceIds(currentServiceIds, serviceIds ?? [])
-    return await this.prisma.proposal.update({
-      where,
-      data: {
-        ...rest,
-        proposalServices: this.serviceIdSync(reference.proposalId, connect, disconnect),
-      },
-    })
+  private withCommissionGuard(
+    proposalId: string,
+    patch: Parameters<typeof protectClosedCommission>[2],
+    write: (db: Prisma.TransactionClient | PrismaClient) => Promise<Proposal | null>,
+  ): Promise<Proposal | null> {
+    if (!partnerWritesEnabled()) return write(this.prisma);
+    return this.prisma.$transaction(async (tx) => {
+      await protectClosedCommission(tx, proposalId, patch);
+      return write(tx);
+    });
   }
 
   private proposalIdFromKey(key: string): Promise<string | null> {
@@ -111,31 +203,35 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
     const id = await this.proposalIdFromKey(proposalId);
     if (!id) return null;
     const write = proposalServiceWrite(serviceIds, serviceLines !== undefined)
-    if (write.kind === "preserve") {
-      return await this.prisma.proposal.findUnique({ where: { id } })
-    }
-    if (write.kind === "replace") {
-      return await this.prisma.proposal.update({
+    const run = async (db: Prisma.TransactionClient | PrismaClient) => {
+      if (write.kind === "preserve") {
+        return db.proposal.findUnique({ where: { id } })
+      }
+      if (write.kind === "replace") {
+        return db.proposal.update({
+          where: { id },
+          data: {
+            proposalServices: {
+              deleteMany: {},
+              create: serviceLineRows(serviceLines, serviceIds),
+            },
+          },
+        })
+      }
+      const { connect, disconnect } = syncProposalServiceIds(await this.currentServiceIds(id, db), serviceIds ?? [])
+      return db.proposal.update({
         where: { id },
         data: {
-          proposalServices: {
-            deleteMany: {},
-            create: serviceLineRows(serviceLines, serviceIds),
-          },
+          proposalServices: this.serviceIdSync(id, connect, disconnect),
         },
       })
     }
-    const { connect, disconnect } = syncProposalServiceIds(await this.currentServiceIds(id), serviceIds ?? [])
-    return await this.prisma.proposal.update({
-      where: { id },
-      data: {
-        proposalServices: this.serviceIdSync(id, connect, disconnect),
-      },
-    })
+    if (write.kind === "preserve" || !partnerWritesEnabled()) return run(this.prisma);
+    return this.withCommissionGuard(id, { servicesChanged: true }, run)
   }
 
-  private async currentServiceIds(proposalId: string): Promise<string[]> {
-    const currentServices = await this.prisma.proposal.findUnique({
+  private async currentServiceIds(proposalId: string, db: Prisma.TransactionClient | PrismaClient = this.prisma): Promise<string[]> {
+    const currentServices = await db.proposal.findUnique({
       where: { id: proposalId },
       include: {
         proposalServices: {
@@ -518,11 +614,13 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
   }
 
   async delete(reference: string): Promise<Proposal | null> {
-    return await this.prisma.proposal.delete({
-      where: {
-        id: reference
-      }
-    })
+    if (!partnerWritesEnabled()) {
+      return this.prisma.proposal.delete({ where: { id: reference } });
+    }
+    return this.prisma.$transaction(async (tx) => {
+      await assertProposalHistoryKept(tx, reference);
+      return tx.proposal.delete({ where: { id: reference } });
+    });
   }
 
   async updatePersonalInfo({ proposalId, data }: UpdatePersonalInfoProposalSchema): Promise<Proposal | null> {
@@ -596,6 +694,7 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
           ...(query.createdAt.lt ? { lt: query.createdAt.lt } : {}),
         },
       }),
+      ...partnerProposalWhere(query),
     };
     const orderField = query.sortBy === "status" ? "approved" : query.sortBy;
     const orderBy = [{ [orderField]: query.sortDir }, { id: "asc" as const }];
@@ -609,14 +708,24 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
       approved: true,
       createdAt: true,
       optionSet: { select: { publishedRevision: true, selectedOptionId: true, minAmount: true, maxAmount: true } },
+      ...(query.includeOrigin
+        ? { referral: { select: { partnerLabel: true, partnership: { select: { id: true, contactId: true } } } } }
+        : {}),
     };
 
-    const listItem = ({ optionSet, ...row }: Prisma.ProposalGetPayload<{ select: typeof select }>): ProposalListRow => ({
-      ...row,
-      ...(optionSet?.publishedRevision && !optionSet.selectedOptionId && optionSet.minAmount != null && optionSet.maxAmount != null
-        ? { optionAmountRange: { min: optionSet.minAmount, max: optionSet.maxAmount } }
-        : {}),
-    });
+    const listItem = (item: Prisma.ProposalGetPayload<{ select: typeof select }>): ProposalListRow => {
+      const { optionSet, referral, ...row } = item;
+      const origin = referral as { partnerLabel: string; partnership?: { id?: string; contactId: string | null } | null } | null | undefined;
+      return withoutListSecrets({
+        ...row,
+        ...(optionSet?.publishedRevision && !optionSet.selectedOptionId && optionSet.minAmount != null && optionSet.maxAmount != null
+          ? { optionAmountRange: { min: optionSet.minAmount, max: optionSet.maxAmount } }
+          : {}),
+        ...(query.includeOrigin && origin?.partnership && (origin.partnership.id || origin.partnership.contactId)
+          ? { referrer: { name: origin.partnerLabel, ...(origin.partnership.id ? { sellerId: origin.partnership.id } : {}), contactId: origin.partnership.contactId } }
+          : {}),
+      });
+    };
 
     if (query.take === undefined) {
       const items = await this.prisma.proposal.findMany({ where, select, orderBy });
@@ -667,6 +776,7 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
       filters.push(Prisma.sql`createdAt >= ${query.createdAt.gte}`);
       if (query.createdAt.lt) filters.push(Prisma.sql`createdAt < ${query.createdAt.lt}`);
     }
+    pushPartnerSql(filters, query.venueId, query.partnerContactId, query.sellerId);
 
     const rows = await this.prisma.$queryRaw<Array<{ day: string; count: bigint; amount: number | null; approved: bigint | number | null }>>(Prisma.sql`
       SELECT DATE_FORMAT(\`startDate\`, '%Y-%m-%d') AS day,
@@ -696,6 +806,7 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
       filters.push(Prisma.sql`createdAt >= ${query.createdAt.gte}`);
       if (query.createdAt.lt) filters.push(Prisma.sql`createdAt < ${query.createdAt.lt}`);
     }
+    pushPartnerSql(filters, query.venueId, query.partnerContactId, query.sellerId);
 
     const rows = await this.prisma.$queryRaw<Array<{ day: string; amount: number | null; maxAmount: number | null }>>(Prisma.sql`
       SELECT DATE_FORMAT(\`startDate\`, '%Y-%m-%d') AS day,
@@ -852,6 +963,29 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
       },
     });
     return rows.map((row) => ({ id: row.id, approved: row.approved, hasVisit: row.dateEvents.length > 0 }));
+  }
+
+  async readReferral(venueId: string, proposalId: string): Promise<ProposalReferralRead | null> {
+    const proposal = await this.prisma.proposal.findFirst({
+      where: { id: proposalId, venueId },
+      select: {
+        id: true,
+        referral: {
+          select: {
+            partnerLabel: true,
+            rateBps: true,
+            partnership: { select: { id: true, contactId: true, venueId: true } },
+          },
+        },
+      },
+    });
+    if (!proposal) return null;
+    const referral = proposal.referral;
+    if (!referral || referral.partnership.venueId !== venueId) return { referrer: null, rateBps: null };
+    return {
+      referrer: { name: referral.partnerLabel, sellerId: referral.partnership.id, contactId: referral.partnership.contactId },
+      rateBps: referral.rateBps,
+    };
   }
 }
 

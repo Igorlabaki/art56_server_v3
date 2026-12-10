@@ -1,13 +1,12 @@
-import { Prisma, PrismaClient, DateEvent, DateEventType } from "@prisma/client";
+import { Prisma, PrismaClient, DateEvent } from "@prisma/client";
 import { HttpBadRequestError } from "../../errors/errors-type/htttp-bad-request-error";
 import { HttDateEventAvailableError } from "../../errors/errors-type/http-date-not-available-error";
 import { assertProposalOptionClosure } from "../../functions/assert-proposal-option-closure";
+import { closingDateTypes, reconcileAgendaObligation } from "../../use-cases/partners/reconcile";
 import { CreateDateEventDbSchema } from "../../zod/dataEvent/create-date-event-db-schema";
 import { DateEventListDetails, DateEventRepositoryInterface, OccupancyReportRow, OccupancyRowsQuery, ValidateDateParam, VisitStudyVisitRow, VisitStudyVisitsQuery } from "../interface/data-event-repository-interface";
 import { ListDateEventRequestQuerySchema } from "../../zod/dataEvent/list-date-event-query-schema";
 import { UpdateDateEventDbSchema } from "../../zod/dataEvent/update-date-event-db-schema";
-
-const closingTypes: DateEventType[] = ["EVENT", "PRODUCTION", "BARTER", "OVERNIGHT"];
 
 export class PrismaDateEventRepository implements DateEventRepositoryInterface {
 
@@ -19,11 +18,18 @@ export class PrismaDateEventRepository implements DateEventRepositoryInterface {
       await this.assertAvailable(db, { venueId, startDate: data.startDate, endDate: data.endDate });
       if (proposalId && data.type !== "VISIT") await this.checkProposal(db, proposalId, venueId, data);
       const event = await db.dateEvent.create({ data: { ...data, venueId, proposalId } });
-      if (proposalId && closingTypes.includes(data.type)) {
-        await db.proposal.update({ where: { id: proposalId }, data: { approved: true } });
-      }
+      if (proposalId) await this.syncClosure(db, venueId, proposalId);
       return event;
     });
+  }
+
+  private async syncClosure(db: Prisma.TransactionClient, venueId: string, proposalId: string) {
+    const other = await db.dateEvent.findFirst({
+      where: { venueId, proposalId, type: { in: closingDateTypes } },
+      select: { id: true },
+    });
+    await db.proposal.update({ where: { id: proposalId }, data: { approved: Boolean(other) } });
+    await reconcileAgendaObligation(db, { venueId, proposalId });
   }
 
   checkAvailability(params: ValidateDateParam): Promise<DateEvent | null> {
@@ -44,7 +50,7 @@ export class PrismaDateEventRepository implements DateEventRepositoryInterface {
     if (proposal.rentalCategoryId && (+proposal.startDate !== +startDate || +proposal.endDate !== +endDate)) {
       throw new HttpBadRequestError("O período da reserva precisa corresponder ao orçamento.");
     }
-    if (proposal.rentalCategoryId && closingTypes.includes(type) && proposal.type !== type) {
+    if (proposal.rentalCategoryId && closingDateTypes.includes(type) && proposal.type !== type) {
       throw new HttpBadRequestError("Use o tipo de agendamento da categoria do orçamento.");
     }
   }
@@ -65,12 +71,7 @@ export class PrismaDateEventRepository implements DateEventRepositoryInterface {
     return this.prisma.$transaction(async (db) => {
       await db.$queryRaw`SELECT id FROM venue WHERE id = ${venueId} FOR UPDATE`;
       const event = await db.dateEvent.delete({ where: { id: reference } });
-      if (event.proposalId && closingTypes.includes(event.type)) {
-        const other = await db.dateEvent.findFirst({
-          where: { venueId, proposalId: event.proposalId, type: { in: closingTypes } }, select: { id: true },
-        });
-        if (!other) await db.proposal.update({ where: { id: event.proposalId }, data: { approved: false } });
-      }
+      if (event.proposalId) await this.syncClosure(db, venueId, event.proposalId);
       return event;
     });
   }
@@ -97,7 +98,9 @@ export class PrismaDateEventRepository implements DateEventRepositoryInterface {
       if (current.proposalId && (data.type ?? current.type) !== "VISIT") {
         await this.checkProposal(db, current.proposalId, venueId, { startDate, endDate, type: data.type ?? current.type });
       }
-      return db.dateEvent.update({ where: { id: dateEventId }, data });
+      const event = await db.dateEvent.update({ where: { id: dateEventId }, data });
+      if (current.proposalId) await this.syncClosure(db, venueId, current.proposalId);
+      return event;
     });
   }
 

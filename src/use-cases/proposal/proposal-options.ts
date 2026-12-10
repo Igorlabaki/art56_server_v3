@@ -14,6 +14,7 @@ import { PrismaUserVenuePermissionRepository } from "../../repositories/in-prism
 import { PrismaVenueRepository } from "../../repositories/in-prisma/venue-in-prisma-repository";
 import { PrismaServiceRepository } from "../../repositories/in-prisma/service-in-prisma-repository";
 import prisma from "../../services/prisma-client";
+import { protectClosedCommission } from "../partners/protect";
 import { quoteProposalBodySchema } from "../../zod/proposal/quote-proposal-schema";
 import { serviceGallerySchema, serviceMenuSchema } from "../../zod/services/service-menu-schema";
 import { serviceGalleriesSchema } from "../../zod/proposal/service-composition-schema";
@@ -631,6 +632,7 @@ export async function confirmPublicProposalOption(reference: string, request: z.
                 histories: { create: { action: `Cliente escolheu "${input.name}" na versão ${request.revision} do orçamento.` } },
             },
         });
+        await protectClosedCommission(tx, proposal.id, { optionChanged: true });
         return { selectedOptionId: request.optionId };
     });
 }

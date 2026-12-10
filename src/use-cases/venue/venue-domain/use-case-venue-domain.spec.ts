@@ -4,7 +4,7 @@ import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-reque
 import { HttpConflictError } from "../../../errors/errors-type/htttp-conflict-error";
 import { HttpForbiddenError } from "../../../errors/errors-type/http-forbidden-error";
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error";
-import { normalizeVenueHostname } from "../../../functions/venue-domain-hostname";
+import { localDevHostname, normalizeVenueHostname } from "../../../functions/venue-domain-hostname";
 import { VenueInfoEditPermission } from "../../../repositories/interface/venue-link-repository-interface";
 import {
     VenueDomainReadPermission,
@@ -103,6 +103,13 @@ describe("normalizar hostname", () => {
     it("tira esquema e barra e deixa o host limpo", () => {
         expect(normalizeVenueHostname("https://WWW.Casa.com/").hostname).toBe("www.casa.com");
         expect(normalizeVenueHostname("HTTP://www.casa.com.").hostname).toBe("www.casa.com");
+    });
+
+    it("aceita localhost só no painel local, fora de produção", () => {
+        expect(localDevHostname("localhost", { NODE_ENV: "development" })).toBe("localhost");
+        expect(localDevHostname("http://localhost:8080", { NODE_ENV: "test" })).toBe("localhost");
+        expect(localDevHostname("localhost", { NODE_ENV: "production" })).toBeNull();
+        expect(localDevHostname("127.0.0.1", { NODE_ENV: "development" })).toBeNull();
     });
 
     it("recusa localhost, vercel.app, IP, caminho e porta", () => {

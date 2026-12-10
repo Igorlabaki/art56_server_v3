@@ -8,6 +8,8 @@ function blankToUndefined(value: unknown): unknown {
 
 export const listProposalRequestQuerySchema = z.object({
     venueId: z.string().min(1),
+    sellerId: z.preprocess(blankToUndefined, z.string().min(1).max(80).optional()),
+    partnerContactId: z.preprocess(blankToUndefined, z.string().min(1).max(80).optional()),
     completeClientName: z.preprocess(blankToUndefined, z.string().max(80).optional()),
     email: z.preprocess(blankToUndefined, z.string().optional()),
     whatsapp: z.preprocess(blankToUndefined, z.string().max(20).optional()),

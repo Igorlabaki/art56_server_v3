@@ -10,6 +10,7 @@ import { PrismaServiceRepository } from "../../repositories/in-prisma/service-in
 import { PrismaUserVenuePermissionRepository } from "../../repositories/in-prisma/user-venue-permission-in-prisma-repository";
 import { PrismaVenueRepository } from "../../repositories/in-prisma/venue-in-prisma-repository";
 import prisma from "../../services/prisma-client";
+import { protectClosedCommission } from "../partners/protect";
 import { serviceAddOnsSchema, serviceAttendanceSchema, serviceGalleriesSchema, serviceMenusSchema } from "../../zod/proposal/service-composition-schema";
 import { serviceGallerySchema, serviceMenuSchema } from "../../zod/services/service-menu-schema";
 import { EDIT_PROPOSAL_DENIAL, ProposalQuoteAuthorizer } from "./proposal-quote-authorizer";
@@ -150,6 +151,12 @@ export async function acceptServiceRevision(key: string, id: string) {
             data: { totalAmount: next.totalAmount, discountAmount: next.discountAmount, discountPercent: next.discountPercent },
         });
         if (!claimed.count) conflict("O orçamento mudou. Peça uma nova revisão ao espaço.");
+        await protectClosedCommission(tx, proposal.id, {
+            servicesChanged: true,
+            totalAmount: next.totalAmount,
+            discountPercent: next.discountPercent,
+            discountAmount: next.discountAmount,
+        });
         await tx.proposal.update({
             where: { id: proposal.id },
             data: {
