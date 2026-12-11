@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { HttpForbiddenError } from "../../../../errors/errors-type/http-forbidden-error";
-import { reportYearRange } from "../../../../functions/report-year-range";
+import { reportPeriodRange, reportYearRange } from "../../../../functions/report-year-range";
 import { VisitStudyVisitRow } from "../../../../repositories/interface/data-event-repository-interface";
 import { VisitStudyComparisonRow, VisitStudyLinkedRow } from "../../../../repositories/interface/proposal-repository-interface";
 import { ReportAuthorizer } from "../report-authorizer";
@@ -56,14 +56,14 @@ describe("estudo de visitas no relatorio", () => {
         expect(store.calls).toEqual([]);
     });
 
-    it("devolve o estudo do ano inteiro e ignora mes e categoria", async () => {
+    it("devolve o estudo do ano inteiro e ignora categoria", async () => {
         const store = fakes();
         const response = await new GetVisitStudyReportUseCase(
             store.dateEvents,
             store.proposals,
             authorizer(true),
             () => new Date("2026-06-15T15:00:00Z"),
-        ).execute("user-1", { venueId: "venue-a", year: 2026, month: 3, eventCategory: "WEDDING" });
+        ).execute("user-1", { venueId: "venue-a", year: 2026, eventCategory: "WEDDING" });
 
         const range = reportYearRange(2026);
         expect(store.calls).toEqual([
@@ -76,5 +76,29 @@ describe("estudo de visitas no relatorio", () => {
         expect(response.data.conversion.rate).toBe(1);
         expect(response.data.medianDays).toBe(3);
         expect(JSON.stringify(response)).not.toContain("prop-secret");
+    });
+
+    it("marco corta a visita de janeiro e deixa a de marco", async () => {
+        const store = fakes();
+        store.dateEvents.visitStudyVisits = async (arg: unknown) => {
+            store.calls.push({ method: "visitStudyVisits", arg });
+            return [
+                { proposalId: "prop-secret", startDate: new Date("2026-03-02T15:00:00Z") },
+                { proposalId: "prop-jan", startDate: new Date("2026-01-10T15:00:00Z") },
+            ];
+        };
+        const response = await new GetVisitStudyReportUseCase(
+            store.dateEvents,
+            store.proposals,
+            authorizer(true),
+            () => new Date("2026-06-15T15:00:00Z"),
+        ).execute("user-1", { venueId: "venue-a", year: 2026, month: 3 });
+
+        expect(store.calls[0]).toEqual({
+            method: "visitStudyVisits",
+            arg: { venueId: "venue-a", range: reportPeriodRange(2026, 3) },
+        });
+        expect(response.data.visits.held).toBe(1);
+        expect(response.data.conversion.considered).toBe(1);
     });
 });

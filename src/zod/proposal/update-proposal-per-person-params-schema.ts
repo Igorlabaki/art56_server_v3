@@ -49,7 +49,7 @@ export const updateProposalPerPersonRequestParams = z.object({
         adressComplement: z.string().optional(),
         type: z.enum(["EVENT", "OTHER", "BARTER", "PRODUCTION", "OVERNIGHT"]),
         eventCategory: z.enum(EVENT_CATEGORIES).nullable().optional(),
-        trafficSource: z.enum(["AIRBNB" , "GOOGLE" , "INSTAGRAM" , "TIKTOK" , "OTHER" , "FRIEND" , "FACEBOOK"])
+        trafficSource: z.enum(["AIRBNB" , "GOOGLE" , "INSTAGRAM" , "TIKTOK" , "OTHER" , "FRIEND" , "FACEBOOK" , "SELLER" , "CHATGPT"])
     })
 });
 

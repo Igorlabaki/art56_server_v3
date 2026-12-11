@@ -1,6 +1,6 @@
 import { EventCategory } from "../../../functions/event-category";
 import { yearStart } from "../../../functions/monthly-average-by-years";
-import { reportYearRange } from "../../../functions/report-year-range";
+import { reportPeriodRange } from "../../../functions/report-year-range";
 import { ReportProposalWhere } from "../../../repositories/interface/proposal-repository-interface";
 import { ReportEventCategoryFilter } from "../../../zod/venue/report-params-schema";
 
@@ -16,24 +16,27 @@ export function reportCategoryWhere(filter: ReportEventCategoryFilter | undefine
     return { eventCategory: filter === "NONE" ? null : filter };
 }
 
-/** Folga de um dia em cada ponta: o ano local de `createdAt` e filtrado depois, em memoria. */
-export function leadTimeWhere(venueId: string, year: number, filter?: ReportEventCategoryFilter): ReportProposalWhere {
+/** Folga de um dia em cada ponta: o periodo local de `createdAt` e filtrado depois, em memoria. */
+export function leadTimeWhere(venueId: string, year: number, filter?: ReportEventCategoryFilter, month?: number): ReportProposalWhere {
+    const range = month === undefined
+        ? { gte: new Date(yearStart(year).getTime() - DAY_MS), lt: new Date(yearStart(year + 1).getTime() + DAY_MS) }
+        : reportPeriodRange(year, month);
+    const createdAt = month === undefined
+        ? range
+        : { gte: new Date(range.gte.getTime() - DAY_MS), lt: new Date(range.lt.getTime() + DAY_MS) };
     return {
         venueId,
-        createdAt: {
-            gte: new Date(yearStart(year).getTime() - DAY_MS),
-            lt: new Date(yearStart(year + 1).getTime() + DAY_MS),
-        },
+        createdAt,
         ...reportCategoryWhere(filter),
     };
 }
 
-/** Mesma populacao de `analysisByMonth` com aprovadas: `approved` e `startDate` no ano. */
-export function approvedInYearWhere(venueId: string, year: number, filter?: ReportEventCategoryFilter): ReportProposalWhere {
+/** Mesma populacao de `analysisByMonth` com aprovadas: `approved` e `startDate` no ano ou no mes. */
+export function approvedInYearWhere(venueId: string, year: number, filter?: ReportEventCategoryFilter, month?: number): ReportProposalWhere {
     return {
         venueId,
         approved: true,
-        startDate: reportYearRange(year),
+        startDate: reportPeriodRange(year, month),
         ...reportCategoryWhere(filter),
     };
 }

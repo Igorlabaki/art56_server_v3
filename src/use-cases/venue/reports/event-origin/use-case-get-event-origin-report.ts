@@ -12,7 +12,7 @@ class GetEventOriginReportUseCase {
 
     async execute(userId: string | undefined, params: ReportParams) {
         await this.authorizer.assert(userId, params.venueId);
-        const rows = await this.proposalRepository.eventOriginRows(approvedInYearWhere(params.venueId, params.year));
+        const rows = await this.proposalRepository.eventOriginRows(approvedInYearWhere(params.venueId, params.year, undefined, params.month));
         return reportEnvelope(buildEventOrigin(rows, params.year), "EventOriginReport");
     }
 }

@@ -19,6 +19,12 @@ import { quoteProposalFactory } from "../use-cases/proposal/quote-proposal/facto
 import { AuthenticatedRequest } from "../types/authenticated-request";
 import { handleErrors } from "../errors/error-handler";
 import { acceptServiceRevision, publishServiceRevision, readServiceRevision, serviceRevisionInput } from "../use-cases/proposal/proposal-service-revision";
+import { PreparationController } from "../use-cases/proposal/prepare-event-services/controller";
+import { prismaPreparationGateway } from "../use-cases/proposal/prepare-event-services/prisma-gateway";
+import { ProposalQuoteAuthorizer } from "../use-cases/proposal/proposal-quote-authorizer";
+import { PrismaVenueRepository } from "../repositories/in-prisma/venue-in-prisma-repository";
+import { PrismaUserVenuePermissionRepository } from "../repositories/in-prisma/user-venue-permission-in-prisma-repository";
+import prismaClient from "../services/prisma-client";
 import { managePoll, managePublicOptionPoll, readPoll, readPublicOptionPoll, votePoll, writePublicPollVote } from "../use-cases/proposal/proposal-option-polls";
 import {
     chooseProposalOption, confirmPublicProposalOption, readProposalOptionEditor,
@@ -28,6 +34,54 @@ import {
 
 
 const proposalRoutes = Router()
+
+const preparationController = new PreparationController(
+    new ProposalQuoteAuthorizer(new PrismaVenueRepository(prismaClient), new PrismaUserVenuePermissionRepository(prismaClient)),
+    prismaPreparationGateway(),
+);
+
+function preparationError(error: unknown, res: { status: (code: number) => { json: (body: unknown) => void } }) {
+    const { statusCode, body } = handleErrors(error);
+    res.status(statusCode).json(body);
+}
+
+proposalRoutes.get("/service-preparation/:proposalId", ensureAuthenticate, async (req, res) => {
+    try {
+        const data = await preparationController.read((req as AuthenticatedRequest).user.id, req.params.proposalId);
+        res.status(200).json({ data });
+    } catch (error) {
+        preparationError(error, res);
+    }
+});
+
+proposalRoutes.put("/service-preparation/:proposalId/:serviceId/dates/:dateEventId", ensureAuthenticate, async (req, res) => {
+    try {
+        const data = await preparationController.save(
+            (req as AuthenticatedRequest).user.id,
+            req.params.proposalId,
+            req.params.serviceId,
+            req.params.dateEventId,
+            req.body,
+        );
+        res.status(200).json({ data });
+    } catch (error) {
+        preparationError(error, res);
+    }
+});
+
+proposalRoutes.post("/service-preparation/:proposalId/:serviceId/confirm", ensureAuthenticate, async (req, res) => {
+    try {
+        const data = await preparationController.confirm(
+            (req as AuthenticatedRequest).user.id,
+            req.params.proposalId,
+            req.params.serviceId,
+            req.body,
+        );
+        res.status(200).json({ data });
+    } catch (error) {
+        preparationError(error, res);
+    }
+});
 
 proposalRoutes.post("/service-revisions/:proposalId", ensureAuthenticate, async (req, res) => {
     try {

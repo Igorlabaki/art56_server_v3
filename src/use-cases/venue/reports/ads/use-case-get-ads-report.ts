@@ -17,9 +17,9 @@ class GetAdsReportUseCase {
         await this.authorizer.assert(userId, params.venueId);
         const [expenses, proposals] = await Promise.all([
             this.expenseRepository.advertisingRows(params.venueId),
-            this.proposalRepository.adsReportRows(leadTimeWhere(params.venueId, params.year)),
+            this.proposalRepository.adsReportRows(leadTimeWhere(params.venueId, params.year, undefined, params.month)),
         ]);
-        return reportEnvelope(buildAdsReport(expenses, proposals, params.year, this.now()), "AdsReport");
+        return reportEnvelope(buildAdsReport(expenses, proposals, params.year, this.now(), undefined, params.month), "AdsReport");
     }
 }
 

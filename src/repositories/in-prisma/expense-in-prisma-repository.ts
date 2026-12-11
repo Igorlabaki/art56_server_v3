@@ -6,7 +6,7 @@ import { ExpenseRepositoryInterface } from "../interface/expense-repository-inte
 import { UpdateExpenseRequestParams } from "../../zod/expense/update-expense-params-schema"
 import { ListExpenseRequestQuerySchema } from "../../zod/expense/list-expense-query-schema"
 import { AnalysisExpenseRequestParamSchema } from "../../zod/expense/analysis-expense-param-schema"
-import { reportYearRange } from "../../functions/report-year-range"
+import { reportPeriodRange } from "../../functions/report-year-range"
 import { AdsExpenseRow } from "../../functions/report-ads"
 
 
@@ -88,7 +88,7 @@ export class PrismaExpenseRepository implements ExpenseRepositoryInterface {
       })
     }
 
-    async analyze({venueId,year}:AnalysisExpenseRequestParamSchema): Promise<Expense[] | null> {
+    async analyze({venueId,year,month}:AnalysisExpenseRequestParamSchema): Promise<Expense[] | null> {
       return await this.prisma.expense.findMany({
         where: {
           venueId,
@@ -97,8 +97,8 @@ export class PrismaExpenseRepository implements ExpenseRepositoryInterface {
               recurring: true, // Todos os recorrentes (independente do ano)
             },
             {
-              recurring: false, // Somente os não recorrentes do ano escolhido
-              paymentDate: reportYearRange(Number(year)),
+              recurring: false, // Esporadica so com paymentDate no periodo; sem data fica de fora
+              paymentDate: reportPeriodRange(Number(year), month),
             },
           ],
         },

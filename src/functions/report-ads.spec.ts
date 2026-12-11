@@ -36,6 +36,13 @@ const row = (data: ReturnType<typeof buildAdsReport>, channel: string | null) =>
   data.rows.find((item) => item.channel === channel);
 
 describe("buildAdsReport", () => {
+  it("recorrente no mes ativo conta o mensal e fora da janela conta zero", () => {
+    const novembro = [recurring("2026-11-05T12:00:00.000Z", 1000)];
+    expect(buildAdsReport(novembro, [], 2026, NOW, undefined, 11).total.spent).toBe(1000);
+    expect(buildAdsReport(novembro, [], 2026, NOW, undefined, 12).total.spent).toBe(1000);
+    expect(buildAdsReport(novembro, [], 2026, NOW, undefined, 10).total.spent).toBe(0);
+  });
+
   it("recorrente conta do mes de cadastro ate o mes atual", () => {
     const novembro = [recurring("2026-11-05T12:00:00.000Z", 1000)];
     expect(buildAdsReport(novembro, [], 2026, NOW).total.spent).toBe(2000);

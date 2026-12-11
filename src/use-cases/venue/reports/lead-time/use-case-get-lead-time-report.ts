@@ -13,9 +13,9 @@ class GetLeadTimeReportUseCase {
     async execute(userId: string | undefined, params: ReportParams) {
         await this.authorizer.assert(userId, params.venueId);
         const rows = await this.proposalRepository.leadTimeRows(
-            leadTimeWhere(params.venueId, params.year, params.eventCategory),
+            leadTimeWhere(params.venueId, params.year, params.eventCategory, params.month),
         );
-        return reportEnvelope(buildLeadTime(rows, params.year, params.eventCategory ?? null), "LeadTimeReport");
+        return reportEnvelope(buildLeadTime(rows, params.year, params.eventCategory ?? null, undefined, params.month), "LeadTimeReport");
     }
 }
 

@@ -33,6 +33,12 @@ export function markReplay<T extends object>(proposal: T): T {
     return proposal;
 }
 
+export function lockReferralOrigin<T extends { referralCode?: string; trafficSource: string }>(params: T): T {
+    if (!clean(params.referralCode)) return params;
+    params.trafficSource = "SELLER";
+    return params;
+}
+
 export function prepareAttribution(params: { referralCode?: string; submissionKey?: string }): void {
     if (!partnerWritesEnabled()) return;
     const code = clean(params.referralCode);

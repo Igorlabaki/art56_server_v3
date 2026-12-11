@@ -9,7 +9,7 @@ class GetVenueTrafficCountUseCase {
         private proposalRepository: ProposalRepositoryInterface
     ) { }
 
-    async execute({venueId,year,approved}: GetTrafficCountVenueSchema) {
+    async execute({venueId,year,approved,month}: GetTrafficCountVenueSchema) {
         // Validate if venue exists
         const venue = await this.venueRepository.getById({venueId})
 
@@ -21,7 +21,8 @@ class GetVenueTrafficCountUseCase {
         const trafficCount = await this.proposalRepository.trafficCount({
             venueId,
             year: Number(year),
-            approved: !!approved
+            approved: !!approved,
+            month,
         })
 
         const formatedResponse = {
