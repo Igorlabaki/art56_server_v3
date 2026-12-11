@@ -152,13 +152,30 @@ function bindOf(partnershipId: string): string {
     return createHash("sha256").update(`portal:${partnershipId}`, "utf8").digest("hex").slice(0, 16);
 }
 
+function bareHost(raw: string): string {
+    let value = raw.trim().toLowerCase();
+    value = value.replace(/^[a-z][a-z0-9+.-]*:\/\//, "");
+    value = value.split("/")[0] ?? "";
+    value = value.replace(/:\d+$/, "");
+    if (value.endsWith(".")) value = value.slice(0, -1);
+    return value;
+}
+
+function platformHost(raw: string): string | null {
+    return bareHost(raw) === PORTAL_PLATFORM_HOST ? PORTAL_PLATFORM_HOST : null;
+}
+
 function originHost(raw: string | undefined): string | null {
     if (!raw) return null;
+    const platform = platformHost(raw);
+    if (platform) return platform;
     const normalized = normalizeVenueHostname(raw);
     return normalized.ok ? normalized.hostname : null;
 }
 
 function portalHostname(raw: string): string | null {
+    const platform = platformHost(raw);
+    if (platform) return platform;
     const normalized = normalizeVenueHostname(raw);
     if (normalized.ok) return normalized.hostname;
     return localDevHostname(raw);
