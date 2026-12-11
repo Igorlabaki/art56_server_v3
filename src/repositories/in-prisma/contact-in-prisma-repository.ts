@@ -2,6 +2,7 @@ import { Prisma, PrismaClient, Contact, PartnerCategory } from "@prisma/client";
 import { ContactListDbQuery, ContactListSummary, ContactRepositoryInterface } from "../interface/contact-repository-interface";
 import { CreateContactRequestParams } from "../../zod/contact/create-contact-params-schema";
 import { UpdateContactRequestParams } from "../../zod/contact/update-contact-params-schema";
+import { PartnerLinkError } from "../../functions/partner-link";
 
 function asPartnerCategory(category: string | null): PartnerCategory | null {
   return category as PartnerCategory;
@@ -26,6 +27,7 @@ export class PrismaContactRepository implements ContactRepositoryInterface {
   }
 
   async delete(reference: string): Promise<Contact | null> {
+    if (await this.partnerHistory(reference)) throw new PartnerLinkError("HISTORY");
     return await this.prisma.contact.delete({
       where: {
         id: reference,
@@ -42,6 +44,15 @@ export class PrismaContactRepository implements ContactRepositoryInterface {
   }
 
   async update({ data, contactId }: UpdateContactRequestParams): Promise<Contact | null> {
+    if (data.type) {
+      const current = await this.prisma.contact.findFirst({
+        where: { id: contactId },
+        select: { type: true },
+      });
+      if (current && data.type !== current.type && await this.partnerHistory(contactId)) {
+        throw new PartnerLinkError("HISTORY");
+      }
+    }
     const { category, ...rest } = data
     return await this.prisma.contact.update({
       where: {
@@ -90,6 +101,14 @@ export class PrismaContactRepository implements ContactRepositoryInterface {
       withLogo: Number(row?.withLogo ?? 0),
       withDescription: Number(row?.withDescription ?? 0),
     };
+  }
+
+  private async partnerHistory(contactId: string): Promise<boolean> {
+    const row = await this.prisma.partnership.findUnique({
+      where: { contactId },
+      select: { id: true },
+    });
+    return Boolean(row);
   }
 }
 

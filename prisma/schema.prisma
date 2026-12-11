@@ -193,6 +193,8 @@ model Proposal {
   optionAcceptances   ProposalOptionAcceptance[]
   optionPolls         ProposalOptionPoll[]
   serviceRevisions    ProposalServiceRevision[]
+  referral            Referral?
+  partnerSubmission   PartnerSubmission?
 
   @@index([venueId])
   @@index([venueId, startDate])
@@ -666,6 +668,13 @@ model Venue {
   domains                VenueDomain[]
   surfaceDaily           PublicSurfaceDaily[]
   surfaceVisitors        PublicSurfaceVisitor[]
+  partnerships           Partnership[]
+  portalSessions         PortalSession[]
+  partnerSubmissions     PartnerSubmission[]
+  referrals              Referral[]
+  partnerCommissions     PartnerCommission[]
+  partnerMovements       PartnerMovement[]
+  partnerAudits          PartnerAudit[]
 
   @@index([organizationId])
   @@map("venue")
@@ -851,6 +860,7 @@ model Contact {
   logoUrl      String?
   description  String?              @db.VarChar(400)
   indications  ProposalIndication[]
+  partnership  Partnership?
 
   @@index([venueId])
   @@map("contact")
@@ -1266,4 +1276,182 @@ enum ServicePricingType {
 enum DocumentType {
   PDF
   IMAGE
+}
+
+/// Teto do domínio: 10000000000 centavos (R$ 100.000.000,00). Sem cascata financeira.
+enum CommissionStatus {
+  DUE
+  ZERO
+  PAID
+  VOID
+  REVIEW
+}
+
+enum MovementKind {
+  PAY
+  REVERSE
+}
+
+enum PartnerSubmissionOutcome {
+  CREATED
+  REPLAY
+  CONFLICT
+  REJECTED
+}
+
+model Partnership {
+  id            String          @id @default(uuid())
+  venueId       String
+  contactId     String?         @unique
+  sellerName       String?         @db.VarChar(120)
+  sellerLegalName  String?         @db.VarChar(120)
+  sellerWhatsapp   String?         @db.VarChar(20)
+  sellerEmail      String?         @db.VarChar(120)
+  sellerPix        String?         @db.VarChar(77)
+  sellerDocument   String?         @db.VarChar(14)
+  sellerHolderName String?         @db.VarChar(120)
+  sellerManaged    Boolean         @default(false)
+  enabled       Boolean         @default(false)
+  rateBps       Int?
+  publicCode    String          @db.VarChar(64)
+  publicDigest  Bytes           @unique @db.Binary(32)
+  secretHash    Bytes?          @unique @db.Binary(32)
+  accessVersion Int             @default(0)
+  version       Int             @default(0)
+  revokedAt     DateTime?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  venue         Venue           @relation(fields: [venueId], references: [id], onDelete: Restrict)
+  contact       Contact?        @relation(fields: [contactId], references: [id], onDelete: Restrict)
+  sessions      PortalSession[]
+  referrals     Referral[]
+  audits        PartnerAudit[]
+
+  @@unique([venueId, contactId])
+  @@index([venueId, enabled])
+  @@map("partnership")
+}
+
+model PortalSession {
+  id            String      @id @default(uuid())
+  venueId       String
+  partnershipId String
+  digest        Bytes       @unique @db.Binary(32)
+  version       Int
+  expiresAt     DateTime
+  revokedAt     DateTime?
+  createdAt     DateTime    @default(now())
+  venue         Venue       @relation(fields: [venueId], references: [id], onDelete: Restrict)
+  partnership   Partnership @relation(fields: [partnershipId], references: [id], onDelete: Restrict)
+
+  @@index([venueId])
+  @@index([partnershipId, version])
+  @@index([expiresAt])
+  @@map("portal_session")
+}
+
+model PartnerSubmission {
+  id          String                   @id @default(uuid())
+  venueId     String
+  keyHash     Bytes                    @db.Binary(32)
+  requestHash Bytes                    @db.Binary(32)
+  proposalId  String                   @unique
+  outcome     PartnerSubmissionOutcome
+  response    Json
+  createdAt   DateTime                 @default(now())
+  venue       Venue                    @relation(fields: [venueId], references: [id], onDelete: Restrict)
+  proposal    Proposal                 @relation(fields: [proposalId], references: [id], onDelete: Restrict)
+
+  @@unique([venueId, keyHash])
+  @@map("partner_submission")
+}
+
+model Referral {
+  id            String              @id @default(uuid())
+  venueId       String
+  partnershipId String
+  proposalId    String              @unique
+  rateBps       Int
+  rateVersion   Int
+  partnerLabel  String              @db.VarChar(120)
+  attributedAt  DateTime
+  createdAt     DateTime            @default(now())
+  venue         Venue               @relation(fields: [venueId], references: [id], onDelete: Restrict)
+  partnership   Partnership         @relation(fields: [partnershipId], references: [id], onDelete: Restrict)
+  proposal      Proposal            @relation(fields: [proposalId], references: [id], onDelete: Restrict)
+  commissions   PartnerCommission[]
+
+  @@index([partnershipId])
+  @@index([venueId, partnershipId, attributedAt, id])
+  @@map("referral")
+}
+
+model PartnerCommission {
+  id         String           @id @default(uuid())
+  venueId    String
+  referralId String
+  cycle      Int
+  basisCents BigInt
+  rateBps    Int
+  dueCents   BigInt
+  status     CommissionStatus
+  version    Int              @default(0)
+  closedAt   DateTime
+  endedAt    DateTime?
+  activeKey  String?          @unique @db.VarChar(191)
+  createdAt  DateTime         @default(now())
+  venue      Venue            @relation(fields: [venueId], references: [id], onDelete: Restrict)
+  referral   Referral         @relation(fields: [referralId], references: [id], onDelete: Restrict)
+  movements  PartnerMovement[]
+  audits     PartnerAudit[]
+
+  @@unique([referralId, cycle])
+  @@index([venueId, status, closedAt])
+  @@map("partner_commission")
+}
+
+model PartnerMovement {
+  id            String            @id @default(uuid())
+  venueId       String
+  commissionId  String
+  kind          MovementKind
+  amountCents   BigInt
+  effectiveDate String            @db.Char(10)
+  actorId       String
+  note          String?           @db.VarChar(280)
+  method        String?           @db.VarChar(40)
+  reversesId    String?           @unique @db.VarChar(191)
+  keyHash       Bytes             @db.Binary(32)
+  requestHash   Bytes             @db.Binary(32)
+  createdAt     DateTime          @default(now())
+  venue         Venue             @relation(fields: [venueId], references: [id], onDelete: Restrict)
+  commission    PartnerCommission @relation(fields: [commissionId], references: [id], onDelete: Restrict)
+
+  @@unique([venueId, keyHash])
+  @@index([commissionId])
+  @@index([venueId, commissionId, createdAt, id])
+  @@map("partner_movement")
+}
+
+model PartnerAudit {
+  id            String             @id @default(uuid())
+  venueId       String
+  partnershipId String
+  commissionId  String?
+  action        String             @db.VarChar(64)
+  actorId       String?
+  systemOrigin  Boolean            @default(false)
+  before        Json?
+  after         Json?
+  reason        String?            @db.VarChar(280)
+  requestId     String?            @db.VarChar(64)
+  createdAt     DateTime           @default(now())
+  venue         Venue              @relation(fields: [venueId], references: [id], onDelete: Restrict)
+  partnership   Partnership        @relation(fields: [partnershipId], references: [id], onDelete: Restrict)
+  commission    PartnerCommission? @relation(fields: [commissionId], references: [id], onDelete: Restrict)
+
+  @@index([partnershipId])
+  @@index([commissionId])
+  @@index([venueId, partnershipId, createdAt])
+  @@map("partner_audit")
 }

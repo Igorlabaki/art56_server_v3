@@ -1,8 +1,12 @@
+import { HttpForbiddenError } from "../../../errors/errors-type/http-forbidden-error";
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error";
+import { PARTNER_DENIED } from "../../../functions/partner-permissions";
 import { proposalListRange, ProposalListRange } from "../../../functions/wall-clock-datetime";
-import { ListProposalDbQuery, ProposalCreationWindow, ProposalListDailyBucket, ProposalListRow, ProposalListStatus, ProposalRepositoryInterface, ProposalWindowDailyAmount } from "../../../repositories/interface/proposal-repository-interface";
+import { ListProposalDbQuery, ProposalCreationWindow, ProposalListDailyBucket, ProposalListRow, ProposalListStatus, ProposalRepositoryInterface, ProposalWindowDailyAmount, ProposalWindowQuery } from "../../../repositories/interface/proposal-repository-interface";
 import { VenueRepositoryInterface } from "../../../repositories/interface/venue-repository-interface";
 import { ListProposalRequestQuerySchema } from "../../../zod/proposal/list-proposal-query-schema";
+
+export type ListProposalAccess = { includeOrigin?: boolean };
 
 const PAGE_SIZE = 10;
 const DAY_MS = 86_400_000;
@@ -135,7 +139,12 @@ function emptyList(page?: number, summary?: boolean, range?: ProposalListRange |
 class ListProposalUseCase {
   constructor(private proposalRepository: ProposalRepositoryInterface, private venueRepository: VenueRepositoryInterface) { }
 
-  async execute(params: ListProposalRequestQuerySchema) {
+  async execute(params: ListProposalRequestQuerySchema, access: ListProposalAccess = {}) {
+    const includeOrigin = access.includeOrigin === true;
+    if ((params.sellerId || params.partnerContactId) && !includeOrigin) {
+      throw new HttpForbiddenError(PARTNER_DENIED);
+    }
+
     const venue = await this.venueRepository.getById({ venueId: params.venueId });
 
     if (!venue) {
@@ -176,6 +185,9 @@ class ListProposalUseCase {
       createdAt,
       sortBy: params.sortBy,
       sortDir: params.sortDir,
+      ...(params.sellerId ? { sellerId: params.sellerId } : {}),
+      ...(params.partnerContactId ? { partnerContactId: params.partnerContactId } : {}),
+      ...(includeOrigin ? { includeOrigin: true } : {}),
       ...(params.page !== undefined && {
         skip: (params.page - 1) * PAGE_SIZE,
         take: PAGE_SIZE,
@@ -192,6 +204,8 @@ class ListProposalUseCase {
       maxAmount: query.maxAmount,
       range: query.range,
       createdAt: query.createdAt,
+      ...(query.sellerId ? { sellerId: query.sellerId } : {}),
+      ...(query.partnerContactId ? { partnerContactId: query.partnerContactId } : {}),
       sortBy: query.sortBy,
       sortDir: query.sortDir,
     };
@@ -203,16 +217,22 @@ class ListProposalUseCase {
     const earlierSummaryQuery = earlierRange
       ? { ...summaryQuery, range: earlierRange, createdAt: earlierCreatedAt }
       : null;
+    const partnerWindow: Pick<ProposalWindowQuery, "partnerContactId" | "sellerId"> = {
+      ...(query.partnerContactId ? { partnerContactId: query.partnerContactId } : {}),
+      ...(query.sellerId ? { sellerId: query.sellerId } : {}),
+    };
     const windowQuery = {
       venueId: query.venueId,
       range: query.range,
       ...(query.createdAt ? { createdAt: query.createdAt } : {}),
+      ...partnerWindow,
     };
     const earlierWindowQuery = earlierRange
       ? {
         venueId: query.venueId,
         range: earlierRange,
         ...(earlierCreatedAt ? { createdAt: earlierCreatedAt } : {}),
+        ...partnerWindow,
       }
       : null;
     const [{ items, total }, buckets, windowRows, earlierBuckets, earlierWindowRows] = await Promise.all([

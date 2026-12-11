@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 import { handleErrors } from "../../../errors/error-handler";
+import { HttpForbiddenError } from "../../../errors/errors-type/http-forbidden-error";
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error";
 import { ensureAuthenticate } from "../../../middleware/ensureAuthenticate";
 import { PrismaProposalRepository } from "../../../repositories/in-prisma/proposal-in-prisma-repository";
@@ -715,5 +716,206 @@ describe("resumo da listagem", () => {
     });
     expect(response.data.summary?.total).toBe(4);
     expect(response.data.summary?.change).toEqual({ total: null, monthAmount: null, conversionRate: null });
+  });
+});
+
+describe("C10 origem interna", () => {
+  it("propaga sellerId nas consultas de lista, totais e comparação sem depender de contato", async () => {
+    const list = vi.fn(async (_query: ListProposalDbQuery) => ({ items: [], total: 0 }));
+    const summarize = vi.fn(async (_query: ListProposalDbQuery) => []);
+    const summarizeWindow = vi.fn(async (_query: ProposalWindowQuery) => []);
+    const useCase = new ListProposalUseCase(
+      { list, summarize, summarizeWindow } as unknown as ProposalRepositoryInterface,
+      { getById: vi.fn(async () => ({ id: "venue-1" })) } as unknown as VenueRepositoryInterface,
+    );
+    const query = { ...base, page: 1, summary: true, sellerId: "vendedor-independente" };
+    await expect(useCase.execute(query)).rejects.toBeInstanceOf(HttpForbiddenError);
+    await useCase.execute(query, { includeOrigin: true });
+    expect(list.mock.calls[0][0]).toMatchObject({ sellerId: "vendedor-independente", includeOrigin: true });
+    expect(summarize.mock.calls.length).toBeGreaterThan(0);
+    expect(summarizeWindow.mock.calls.length).toBeGreaterThan(0);
+    for (const [entry] of [...summarize.mock.calls, ...summarizeWindow.mock.calls]) {
+      expect(entry.sellerId).toBe("vendedor-independente");
+      expect(entry.partnerContactId).toBeUndefined();
+    }
+  });
+  it("filtro sem direito responde 403 e nao consulta", async () => {
+    const { useCase, proposalRepository } = harness();
+    await expect(useCase.execute({ ...base, page: 1, partnerContactId: "c1" })).rejects.toBeInstanceOf(HttpForbiddenError);
+    expect(proposalRepository.list).not.toHaveBeenCalled();
+  });
+
+  it("duas paginas, contagem e ano anterior usam o mesmo parceiro, sem N+1 nem taxa", async () => {
+    const listed: ListProposalDbQuery[] = [];
+    const summarized: ListProposalDbQuery[] = [];
+    const windows: ProposalWindowQuery[] = [];
+    const proposalRepository = {
+      list: vi.fn(async (query: ListProposalDbQuery) => {
+        listed.push(query);
+        const total = 15;
+        const start = query.skip ?? 0;
+        const take = query.take ?? total;
+        const items = Array.from({ length: Math.max(0, Math.min(take, total - start)) }, (_, index) => ({
+          ...row(start + index + 1, true),
+          referrer: { name: "Marina", contactId: "c1" },
+        }));
+        return { items, total };
+      }),
+      summarize: vi.fn(async (query: ListProposalDbQuery) => {
+        summarized.push(query);
+        return [{ day: "2026-11-01", count: 15, amount: 0, approved: 15 }];
+      }),
+      summarizeWindow: vi.fn(async (query: ProposalWindowQuery) => {
+        windows.push(query);
+        return [{ day: "2026-11-01", amount: 100, maxAmount: 100 }];
+      }),
+    } as unknown as ProposalRepositoryInterface;
+    const venueRepository = {
+      getById: vi.fn(async () => ({ id: "venue-1" })),
+    } as unknown as VenueRepositoryInterface;
+    const useCase = new ListProposalUseCase(proposalRepository, venueRepository);
+    const query = { ...base, summary: true, partnerContactId: "c1" };
+
+    const first = await useCase.execute({ ...query, page: 1 }, { includeOrigin: true });
+    const second = await useCase.execute({ ...query, page: 2 }, { includeOrigin: true });
+
+    expect(listed).toHaveLength(2);
+    expect(listed[0]).toMatchObject({ skip: 0, take: 10, partnerContactId: "c1", includeOrigin: true });
+    expect(listed[1]).toMatchObject({ skip: 10, take: 10, partnerContactId: "c1" });
+    expect(first.data.proposalList).toHaveLength(10);
+    expect(second.data.proposalList).toHaveLength(5);
+    expect(first.pagination).toMatchObject({ total: 15, totalPages: 2 });
+    expect(first.data.summary?.total).toBe(15);
+    expect(first.data.proposalList[0].referrer).toEqual({ name: "Marina", contactId: "c1" });
+    expect(JSON.stringify(first)).not.toMatch(/rateBps|secretHash|partnerLabel|secret/);
+    expect(summarized).toHaveLength(4);
+    expect(windows).toHaveLength(4);
+    expect(summarized.every((item) => item.partnerContactId === "c1")).toBe(true);
+    expect(windows.every((item) => item.partnerContactId === "c1")).toBe(true);
+    expect(summarized[1].range?.gte.getUTCFullYear()).toBe(2025);
+    expect(windows[1].range?.gte.getUTCFullYear()).toBe(2025);
+  });
+
+  it("sem o direito a lista segue e a linha nao ganha origem", async () => {
+    const { useCase, calls } = harness({ total: 2 });
+    const response = await useCase.execute({ ...base, page: 1 });
+    expect(calls[0].includeOrigin).toBeUndefined();
+    expect(calls[0].partnerContactId).toBeUndefined();
+    expect(response.data.proposalList.every((item) => item.referrer === undefined)).toBe(true);
+  });
+
+  it("repositorio filtra e projeta na mesma consulta, e o resumo repete o predicado", async () => {
+    const findManyArgs: Array<{ where: Record<string, unknown>; select: Record<string, unknown> }> = [];
+    const rawQueries: Prisma.Sql[] = [];
+    let findManyCalls = 0;
+    const prisma = {
+      proposal: {
+        count: vi.fn(async () => 12),
+        findMany: vi.fn(async (args: { where: Record<string, unknown>; select: Record<string, unknown> }) => {
+          findManyCalls += 1;
+          findManyArgs.push(args);
+          return Array.from({ length: 12 }, (_, index) => ({
+            id: `p-${index}`,
+            completeClientName: "Ana",
+            email: null,
+            startDate: new Date("2026-11-01T00:00:00.000Z"),
+            endDate: new Date("2026-11-02T00:00:00.000Z"),
+            totalAmount: 10,
+            approved: index % 2 === 0,
+            createdAt: new Date("2026-11-01T00:00:00.000Z"),
+            optionSet: null,
+            rateBps: 1000,
+            secretHash: "segredo",
+            referral: {
+              partnerLabel: "Marina",
+              rateBps: 1000,
+              partnership: { contactId: "c1" },
+            },
+          }));
+        }),
+      },
+      $queryRaw: vi.fn(async (sql: Prisma.Sql) => {
+        rawQueries.push(sql);
+        return [];
+      }),
+    };
+    const repository = new PrismaProposalRepository(prisma as never);
+    const query: ListProposalDbQuery = {
+      venueId: "venue-1",
+      partnerContactId: "c1",
+      includeOrigin: true,
+      sortBy: "startDate",
+      sortDir: "asc",
+      skip: 0,
+      take: 10,
+    };
+
+    const page = await repository.list(query);
+    await repository.summarize(query);
+    await repository.summarizeWindow({ venueId: "venue-1", partnerContactId: "c1" });
+
+    expect(findManyCalls).toBe(1);
+    expect(prisma.proposal.count).toHaveBeenCalledTimes(1);
+    expect(findManyArgs[0].where.referral).toEqual({
+      is: {
+        venueId: "venue-1",
+        partnership: { is: { venueId: "venue-1", contactId: "c1" } },
+      },
+    });
+    expect(JSON.stringify(findManyArgs[0].select)).toContain("partnerLabel");
+    expect(JSON.stringify(findManyArgs[0].select)).not.toContain("rateBps");
+    expect(page.total).toBe(12);
+    expect(page.items).toHaveLength(12);
+    expect(page.items[0].referrer).toEqual({ name: "Marina", contactId: "c1" });
+    expect(JSON.stringify(page.items)).not.toMatch(/rateBps|secretHash|partnerLabel|segredo/);
+    for (const sql of rawQueries) {
+      expect(sql.sql).toContain("EXISTS");
+      expect(sql.sql).toContain("referral");
+      expect(sql.sql).toContain("partnership");
+      expect(sql.values).toContain("c1");
+    }
+  });
+
+  it("consulta publica e relatorio nao pedem vinculo, taxa nem segredo", async () => {
+    const calls: unknown[] = [];
+    const note = (value: unknown) => {
+      calls.push(value);
+      return [];
+    };
+    const prisma = {
+      proposal: {
+        findUnique: vi.fn(async (args: unknown) => {
+          calls.push(args);
+          return null;
+        }),
+        findMany: vi.fn(async (args: unknown) => note(args)),
+        findFirst: vi.fn(async (args: unknown) => note(args)),
+        groupBy: vi.fn(async (args: unknown) => note(args)),
+      },
+    };
+    const repository = new PrismaProposalRepository(prisma as never);
+    const id = "11111111-1111-4111-8111-111111111111";
+    const where = { venueId: "venue-1" };
+    await repository.getById(id);
+    await repository.getPresentation(id);
+    await repository.analysisByMonth({ venueId: "venue-1", year: 2026 });
+    await repository.trafficCount({ venueId: "venue-1", year: 2026 });
+    await repository.leadTimeRows(where);
+    await repository.serviceAdherenceRows(where);
+    await repository.eventProfileRows(where);
+    await repository.eventOriginRows(where);
+    await repository.adsReportRows(where);
+    await repository.visitStudyComparison({
+      venueId: "venue-1",
+      range: { gte: new Date("2026-11-01T00:00:00.000Z"), lt: new Date("2026-12-01T00:00:00.000Z") },
+    });
+    const dumped = JSON.stringify(calls);
+    expect(dumped).not.toMatch(/referral|rateBps|secretHash|partnerLabel|publicDigest/);
+  });
+
+  it("query aceita o parceiro e trata vazio como ausente", () => {
+    expect(listProposalRequestQuerySchema.parse({ venueId: "venue-1", partnerContactId: " c1 " }).partnerContactId).toBe("c1");
+    expect(listProposalRequestQuerySchema.parse({ venueId: "venue-1", partnerContactId: "   " }).partnerContactId).toBeUndefined();
+    expect(() => listProposalRequestQuerySchema.parse({ venueId: "venue-1", partnerContactId: "x".repeat(81) })).toThrow();
   });
 });

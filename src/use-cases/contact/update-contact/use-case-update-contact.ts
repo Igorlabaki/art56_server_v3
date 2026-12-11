@@ -1,5 +1,6 @@
 import { UpdateContactRequestParams } from "../../../zod/contact/update-contact-params-schema"
 import { HttpConflictError } from "../../../errors/errors-type/htttp-conflict-error"
+import { PartnerLinkError } from "../../../functions/partner-link"
 import { ContactRepositoryInterface } from "../../../repositories/interface/contact-repository-interface"
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error"
 
@@ -22,7 +23,12 @@ class UpdateContactUseCase {
         }
         //
 
-        const updatedContact = await this.contactRepository.update(param)
+        const updatedContact = await this.contactRepository.update(param).catch((error: unknown) => {
+            if (error instanceof PartnerLinkError && error.code === "HISTORY") {
+                throw new HttpConflictError("Historico de parceria");
+            }
+            throw error;
+        })
 
         if (!updatedContact) {
             throw new HttpConflictError("Locacao")

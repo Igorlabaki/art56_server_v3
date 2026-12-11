@@ -36,6 +36,9 @@ export interface CreateProposalInDbParams {
   extraHoursQty: number
   extraHourPrice: number
   trafficSource: TrafficSource
+  referralCode?: string
+  submissionKey?: string
+  attributionRequestHash?: Buffer
 }
 
 export type ProposalWithRelations = Proposal & {
@@ -48,6 +51,12 @@ export type ProposalWithRelations = Proposal & {
 
 export type ProposalListStatus = "ABERTO" | "FECHADO";
 
+export interface ProposalReferrer {
+  name: string;
+  sellerId?: string;
+  contactId?: string | null;
+}
+
 export interface ProposalListRow {
   optionAmountRange?: { min: number; max: number };
   id: string;
@@ -58,6 +67,12 @@ export interface ProposalListRow {
   totalAmount: number;
   approved: boolean;
   createdAt: Date;
+  referrer?: ProposalReferrer;
+}
+
+export interface ProposalReferralRead {
+  referrer: ProposalReferrer | null;
+  rateBps: number | null;
 }
 
 export interface ItemListProposalResponse extends ProposalListRow {
@@ -86,6 +101,8 @@ export interface ProposalWindowQuery {
   venueId: string;
   range?: { gte: Date; lt: Date };
   createdAt?: ProposalCreationWindow;
+  sellerId?: string;
+  partnerContactId?: string;
 }
 
 export interface ListProposalDbQuery {
@@ -102,6 +119,9 @@ export interface ListProposalDbQuery {
   sortDir: "asc" | "desc";
   skip?: number;
   take?: number;
+  sellerId?: string;
+  partnerContactId?: string;
+  includeOrigin?: boolean;
 }
 
 export interface UpdateProposalServices{
@@ -307,6 +327,7 @@ export interface ProposalRepositoryInterface {
   updatePersonalInfo: (params: UpdatePersonalInfoProposalSchema) => Promise<Proposal | null> 
   trafficCount: (params: GetTrafficCountVenueDbSchema) => Promise<TrafegoCountResponse | null>
   list: (params: ListProposalDbQuery) => Promise<{ items: ProposalListRow[]; total: number }>
+  readReferral: (venueId: string, proposalId: string) => Promise<ProposalReferralRead | null>
   summarize: (params: ListProposalDbQuery) => Promise<ProposalListDailyBucket[]>
   summarizeWindow: (params: ProposalWindowQuery) => Promise<ProposalWindowDailyAmount[]>
   leadTimeRows: (where: ReportProposalWhere) => Promise<LeadTimeReportRow[]>

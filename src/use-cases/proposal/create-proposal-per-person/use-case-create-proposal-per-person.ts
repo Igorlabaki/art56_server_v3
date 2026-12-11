@@ -23,6 +23,7 @@ import { HttpForbiddenError } from "../../../errors/errors-type/http-forbidden-e
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
 import { NO_QUOTE_MESSAGE } from "../quote-proposal/use-case-quote-proposal";
 import { authorizeRentalCreation, negotiatedRental, quoteRental, rentalUnit, rentalWrite, resolveRental } from "../rental-pricing";
+import { armAttributionReplay, prepareAttribution } from "../../partners/attribute";
 
 class CreateProposalPerPersonUseCase {
     constructor(
@@ -37,8 +38,9 @@ class CreateProposalPerPersonUseCase {
     ) { }
 
     async execute(params: CreateProposalPerPersonRequestParamsSchema, authUserId: string | null = null, now = new Date()) {
+        prepareAttribution(params);
+        armAttributionReplay(this.proposalRepository, this.notificationRepository, this.historyRepository);
         let createProposalPerPersonInDb: CreateProposalInDbParams;
-        console.log("cheguei no usecase")
         const { date, endHour, startHour, totalAmountInput, serviceIds, serviceHours, serviceCourtesy, guestNumber, userId, eventCategory, discountPercent, exemptGuestCount, halfGuestCount, extraHourCourtesyQuantity, extraHourPriceCents, negotiatedServicePrices, rentalCategoryId, ...fields } = params
         if (!authUserId && isPastEventDay(date, now)) throw new HttpBadRequestError(PAST_EVENT_DAY_MESSAGE);
 
@@ -230,7 +232,6 @@ class CreateProposalPerPersonUseCase {
         }
 
         if (totalAmountInput) {
-            console.log("cheguei no if CUSTOM")
             const {
                 basePrice,
                 endDate,

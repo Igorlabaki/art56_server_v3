@@ -13,9 +13,14 @@ import { clauseRoutes } from "./router/clause";
 import { contactRoutes } from "./router/contact";
 import { serviceRoutes } from "./router/service";
 import { taskRoutes } from "./router/tasks";
+import { partnerRoutes } from "./router/partners";
+import { sellerRoutes } from "./router/sellers";
+import { sellerPublicRoutes } from "./router/seller-public";
+import { partnerPortalRoutes } from "./router/partner-portal";
 import { expenseRoutes } from "./router/expense";
 import { paymentRoutes } from "./router/payment";
 import { proposalRoutes } from "./router/proposal";
+import { proposalReferralRoutes } from "./router/proposal-referral";
 import { questionRoutes } from "./router/question";
 import { scheduleRoutes } from "./router/schedule";
 import { contractRoutes } from "./router/contract";
@@ -67,6 +72,12 @@ app.use('/person', personRoutes)
 app.use('/clause', clauseRoutes)
 app.use('/service', serviceRoutes)
 app.use('/venues/:venueId/tasks', taskRoutes)
+app.use('/venues/:venueId/partners', partnerRoutes)
+app.use('/venues/:venueKey/sellers/public', sellerPublicRoutes())
+app.use('/venues/:venueId/sellers', sellerRoutes)
+app.use('/partner-portal', partnerPortalRoutes())
+app.use('/seller-portal', partnerPortalRoutes(undefined, undefined, true))
+app.use('/venues/:venueId/proposals', proposalReferralRoutes)
 app.use('/expense', expenseRoutes)
 app.use('/payment', paymentRoutes)
 app.use('/contact', contactRoutes)

@@ -8,6 +8,7 @@ import { HttpResourceNotFoundError } from "./errors-type/http-resource-not-found
 import { HttDateEventAvailableError } from "./errors-type/http-date-not-available-error";
 import { HttpInvalidCredentialsError } from "./errors-type/http-invalid-credentials-error";
 import { HttpForbiddenError } from "./errors-type/http-forbidden-error";
+import { HttpUnavailableError } from "./errors-type/http-unavailable-error";
 import { PrismaClientKnownRequestError, PrismaClientValidationError } from "@prisma/client/runtime/library";
 
 export const handleErrors = (error: any) => {
@@ -21,7 +22,8 @@ export const handleErrors = (error: any) => {
         error instanceof HttpResourceNotFoundError ||
         error instanceof HttDateEventAvailableError ||
         error instanceof HttpInvalidCredentialsError ||
-        error instanceof HttpForbiddenError
+        error instanceof HttpForbiddenError ||
+        error instanceof HttpUnavailableError
     ) {
         return {
             statusCode: error.statusCode,

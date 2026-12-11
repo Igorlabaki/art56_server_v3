@@ -27,6 +27,8 @@ export const createProposalPerDayRequestParamsSchema = z.object({
     type: z.enum(["PRODUCTION", "BARTER", "OTHER", "EVENT","OVERNIGHT"]), 
     eventCategory: z.enum(EVENT_CATEGORIES).nullable().optional(),
     trafficSource: z.enum(["AIRBNB", "GOOGLE", "INSTAGRAM", "TIKTOK", "OTHER", "FRIEND", "FACEBOOK"]),
+    referralCode: z.string().optional(),
+    submissionKey: z.string().max(128).optional(),
 });
 
 export type CreateProposalPerDayRequestParamsSchema = z.infer<typeof createProposalPerDayRequestParamsSchema>;

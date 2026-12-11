@@ -1,6 +1,8 @@
 
 import { DeleteContactRequestParamSchema } from "../../../zod/contact/delete-contact-param-schema";
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error";
+import { HttpConflictError } from "../../../errors/errors-type/htttp-conflict-error";
+import { PartnerLinkError } from "../../../functions/partner-link";
 import { ContactRepositoryInterface } from "../../../repositories/interface/contact-repository-interface";
 
 class DeleteContactUseCase {
@@ -16,7 +18,12 @@ class DeleteContactUseCase {
         }
         //
 
-        const deletedContact = await this.contactRepository.delete(contactId)
+        const deletedContact = await this.contactRepository.delete(contactId).catch((error: unknown) => {
+            if (error instanceof PartnerLinkError && error.code === "HISTORY") {
+                throw new HttpConflictError("Historico de parceria");
+            }
+            throw error;
+        })
 
         const formatedResponse = {
             success: true,

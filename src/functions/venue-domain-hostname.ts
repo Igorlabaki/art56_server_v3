@@ -17,6 +17,16 @@ export function normalizeVenueHostname(raw: string): NormalizedHostname {
     return { ok: true, hostname: value };
 }
 
+export function localDevHostname(raw: string, env: NodeJS.ProcessEnv = process.env): string | null {
+    if (env.NODE_ENV === "production") return null;
+    let value = raw.trim().toLowerCase();
+    value = value.replace(/^[a-z][a-z0-9+.-]*:\/\//, "");
+    value = value.split("/")[0] ?? "";
+    value = value.replace(/:\d+$/, "");
+    if (value === "localhost") return "localhost";
+    return null;
+}
+
 export function hostnameFromRequestHost(raw: string): string | null {
     let value = raw.trim().toLowerCase();
     value = value.replace(/^[a-z][a-z0-9+.-]*:\/\//, "");
