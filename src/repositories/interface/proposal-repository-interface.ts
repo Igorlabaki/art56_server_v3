@@ -135,6 +135,8 @@ export interface TrafficSourceTypes {
   other: number;
   google: number;
   friend: number;
+  seller: number;
+  chatgpt: number;
   tikTok: number;
   facebook: number;
   instagram: number;
@@ -157,7 +159,7 @@ export interface MonthlyRevenueAnalysisParams{
   approved: boolean
 }
 
-type TrafficSource = "AIRBNB" | "GOOGLE" | "INSTAGRAM" | "TIKTOK" | "OTHER" | "FRIEND" | "FACEBOOK";
+type TrafficSource = "AIRBNB" | "GOOGLE" | "INSTAGRAM" | "TIKTOK" | "OTHER" | "FRIEND" | "FACEBOOK" | "SELLER" | "CHATGPT";
 
 type ProposalType = "EVENT" | "OTHER" | "BARTER" | "PRODUCTION" | "OVERNIGHT"
 

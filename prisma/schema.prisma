@@ -1167,6 +1167,8 @@ enum TrafficSource {
   OTHER
   FRIEND
   FACEBOOK
+  SELLER
+  CHATGPT
 }
 
 enum ProposalType {

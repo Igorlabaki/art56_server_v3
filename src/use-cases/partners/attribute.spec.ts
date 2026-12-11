@@ -178,7 +178,7 @@ describe("atribuicao na criacao", () => {
         });
         const repository = new PrismaProposalRepository(state.db as never);
         const first = await repository.createPerDay(proposal({ referralCode: "vendedor", submissionKey: "independente" }));
-        expect(first?.trafficSource).toBe("INSTAGRAM");
+        expect(first?.trafficSource).toBe("SELLER");
         expect(state.referrals).toEqual([expect.objectContaining({ partnerLabel: "Marina Vendedora", rateVersion: 8, rateBps: 1000 })]);
         process.env.SELLER_ENABLED_VENUES = "X";
         await repository.createPerDay(proposal({ referralCode: "vendedor", submissionKey: "depois-da-pausa" }));
@@ -204,7 +204,7 @@ describe("atribuicao na criacao", () => {
         expect(state.proposals[0].totalAmount).toBe(150);
     });
 
-    it("C05 preserva a origem declarada e congela a taxa do fornecedor", async () => {
+    it("C05 grava indicacao e congela a taxa do fornecedor", async () => {
         const state = memory();
         state.partnerships.push(partner({ venueId: "Y", code: "casa-y", enabled: true, rateBps: 1000, version: 7 }));
         const repository = new PrismaProposalRepository(state.db as never);
@@ -212,7 +212,7 @@ describe("atribuicao na criacao", () => {
             referralCode: "casa-y",
             submissionKey: "tentativa-2",
         }));
-        expect(created?.trafficSource).toBe("INSTAGRAM");
+        expect(created?.trafficSource).toBe("SELLER");
         expect(created?.totalAmount).toBe(150);
         expect(state.referrals).toEqual([expect.objectContaining({
             venueId: "Y",
@@ -249,6 +249,9 @@ describe("atribuicao na criacao", () => {
         const state = memory();
         const repository = new PrismaProposalRepository(state.db as never);
         const created = await repository.createPerDay(proposal());
+        const indicated = await repository.createPerDay(proposal({ trafficSource: "FRIEND" }));
+        expect(created?.trafficSource).toBe("INSTAGRAM");
+        expect(indicated?.trafficSource).toBe("FRIEND");
         expect(created?.totalAmount).toBe(150);
         expect(created?.basePrice).toBe(100);
         expect(state.referrals).toHaveLength(0);
@@ -274,6 +277,7 @@ describe("atribuicao na criacao", () => {
         await repository.createPerDay(proposal({ referralCode: "zero", submissionKey: "d" }));
         expect(state.referrals.map((row) => row.rateBps)).toEqual([0]);
         expect(state.proposals).toHaveLength(4);
+        expect(state.proposals.map((row) => row.trafficSource)).toEqual(["SELLER", "SELLER", "SELLER", "SELLER"]);
     });
 
     it("falha de banco numa indicacao valida nao deixa pedido sem origem", async () => {
@@ -353,7 +357,7 @@ describe("retorno da criacao por dia", () => {
         expect(seen[0].totalAmount).toBe(seen[1].totalAmount);
         expect(seen[0].basePrice).toBe(seen[1].basePrice);
         expect(seen[0].trafficSource).toBe("INSTAGRAM");
-        expect(seen[1].trafficSource).toBe("INSTAGRAM");
+        expect(seen[1].trafficSource).toBe("SELLER");
         expect(seen[0].referralCode).toBeUndefined();
         expect(seen[1].referralCode).toBe("casa-y");
     });

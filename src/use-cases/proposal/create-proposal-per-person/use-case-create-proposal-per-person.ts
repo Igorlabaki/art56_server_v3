@@ -23,7 +23,7 @@ import { HttpForbiddenError } from "../../../errors/errors-type/http-forbidden-e
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
 import { NO_QUOTE_MESSAGE } from "../quote-proposal/use-case-quote-proposal";
 import { authorizeRentalCreation, negotiatedRental, quoteRental, rentalUnit, rentalWrite, resolveRental } from "../rental-pricing";
-import { armAttributionReplay, prepareAttribution } from "../../partners/attribute";
+import { armAttributionReplay, lockReferralOrigin, prepareAttribution } from "../../partners/attribute";
 
 class CreateProposalPerPersonUseCase {
     constructor(
@@ -38,6 +38,7 @@ class CreateProposalPerPersonUseCase {
     ) { }
 
     async execute(params: CreateProposalPerPersonRequestParamsSchema, authUserId: string | null = null, now = new Date()) {
+        lockReferralOrigin(params);
         prepareAttribution(params);
         armAttributionReplay(this.proposalRepository, this.notificationRepository, this.historyRepository);
         let createProposalPerPersonInDb: CreateProposalInDbParams;
