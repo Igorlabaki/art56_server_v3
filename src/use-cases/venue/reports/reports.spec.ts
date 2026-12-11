@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { HttpForbiddenError } from "../../../errors/errors-type/http-forbidden-error";
-import { reportYearRange } from "../../../functions/report-year-range";
+import { reportPeriodRange, reportYearRange } from "../../../functions/report-year-range";
 import { ReportProposalWhere } from "../../../repositories/interface/proposal-repository-interface";
 import { OccupancyRowsQuery } from "../../../repositories/interface/data-event-repository-interface";
 import { venueRoutes } from "../../../router/venue";
@@ -140,6 +140,20 @@ describe("relatorios agregados do espaco", () => {
         expect(response.data).toMatchObject({ year: 2026, eventCategory: null, created: 1, considered: 1, medianDays: 10 });
     });
 
+    it("marco da antecedencia fica menor que o ano", async () => {
+        const proposals = fakeProposals();
+        const granted = authorizer(true);
+        const march = await new GetLeadTimeReportUseCase(proposals, granted).execute("user-1", { venueId: "venue-a", year: 2026, month: 3 });
+        const january = await new GetLeadTimeReportUseCase(proposals, granted).execute("user-1", { venueId: "venue-a", year: 2026, month: 1 });
+
+        expect(proposals.calls[0].where.createdAt).toEqual({
+            gte: new Date("2026-02-28T00:00:00Z"),
+            lt: new Date("2026-04-02T00:00:00Z"),
+        });
+        expect(march.data.created).toBe(1);
+        expect(january.data.created).toBe(0);
+    });
+
     it("eventCategory NONE vira null no where e ausente nao filtra", async () => {
         const proposals = fakeProposals();
         const granted = authorizer(true);
@@ -233,6 +247,15 @@ describe("relatorios agregados do espaco", () => {
         });
         expect(Object.keys(response.data).sort()).toEqual(["cities", "events", "neighborhoods", "states", "year"]);
         expect(getEventOriginReportFactory()).toBeInstanceOf(ReportController);
+    });
+
+    it("marco corta a origem no startDate do mes", async () => {
+        const proposals = fakeProposals();
+        await new GetEventOriginReportUseCase(proposals, authorizer(true))
+            .execute("user-1", { venueId: "venue-a", year: 2026, month: 3 });
+
+        expect(proposals.calls[0].where.startDate).toEqual(reportPeriodRange(2026, 3));
+        expect(proposals.calls[0].where.startDate).not.toEqual(reportYearRange(2026));
     });
 
     it("eventOriginRows seleciona so cidade, estado e bairro", async () => {

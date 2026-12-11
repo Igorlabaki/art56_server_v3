@@ -1,5 +1,5 @@
 import { buildVisitStudy } from "../../../../functions/report-visit-study";
-import { reportYearRange } from "../../../../functions/report-year-range";
+import { reportPeriodRange } from "../../../../functions/report-year-range";
 import { DateEventRepositoryInterface } from "../../../../repositories/interface/data-event-repository-interface";
 import { ProposalRepositoryInterface } from "../../../../repositories/interface/proposal-repository-interface";
 import { ReportParams } from "../../../../zod/venue/report-params-schema";
@@ -16,7 +16,7 @@ class GetVisitStudyReportUseCase {
 
     async execute(userId: string | undefined, params: ReportParams) {
         await this.authorizer.assert(userId, params.venueId);
-        const range = reportYearRange(params.year);
+        const range = reportPeriodRange(params.year, params.month);
         const visits = await this.dateEvents.visitStudyVisits({ venueId: params.venueId, range });
         const proposalIds = [...new Set(visits.flatMap((visit) => {
             const proposalId = visit.proposalId?.trim();
@@ -28,6 +28,7 @@ class GetVisitStudyReportUseCase {
         const comparison = await this.proposals.visitStudyComparison({ venueId: params.venueId, range });
         const data = buildVisitStudy({
             year: params.year,
+            month: params.month,
             now: this.now(),
             visits,
             proposals: linked.map((row) => ({ id: row.id, approved: row.approved })),

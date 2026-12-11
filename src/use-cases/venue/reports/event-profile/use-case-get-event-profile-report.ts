@@ -12,7 +12,7 @@ class GetEventProfileReportUseCase {
 
     async execute(userId: string | undefined, params: ReportParams) {
         const venue = await this.authorizer.assert(userId, params.venueId);
-        const rows = await this.proposalRepository.eventProfileRows(approvedInYearWhere(params.venueId, params.year));
+        const rows = await this.proposalRepository.eventProfileRows(approvedInYearWhere(params.venueId, params.year, undefined, params.month));
         return reportEnvelope(buildEventProfile(rows, params.year, venue.maxGuest), "EventProfileReport");
     }
 }

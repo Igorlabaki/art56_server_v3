@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { reportParamsSchema } from "./report-params-schema";
+import { getTrafficCountVenueSchema } from "./get-venue-traffic-count-params-schema";
 
 describe("reportParamsSchema", () => {
     it("converte a query e aceita month e eventCategory ausentes", () => {
@@ -18,5 +19,7 @@ describe("reportParamsSchema", () => {
         expect(reportParamsSchema.safeParse({ venueId: "venue-a", year: "2026", month: "0" }).success).toBe(false);
         expect(reportParamsSchema.safeParse({ venueId: "venue-a", year: "2026", eventCategory: "FESTA" }).success).toBe(false);
         expect(reportParamsSchema.safeParse({ venueId: " ", year: "2026" }).success).toBe(false);
+        expect(getTrafficCountVenueSchema.safeParse({ venueId: "venue-a", year: "2026", month: "13" }).success).toBe(false);
+        expect(getTrafficCountVenueSchema.parse({ venueId: "venue-a", year: "2026", month: "3" }).month).toBe(3);
     });
 });

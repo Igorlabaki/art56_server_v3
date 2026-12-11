@@ -49,6 +49,7 @@ export function buildLeadTime<Filter extends string>(
   year: number,
   eventCategory: Filter | null = null,
   timeZone: string = REPORT_TIME_ZONE,
+  month?: number,
 ): LeadTimeData<Filter> {
   const buckets = LEAD_TIME_BUCKETS.map((bucket) => ({ ...bucket, total: 0, approved: 0 }));
   const days: number[] = [];
@@ -59,6 +60,7 @@ export function buildLeadTime<Filter extends string>(
   for (const row of rows) {
     const createdParts = localDateParts(row.createdAt, timeZone);
     if (createdParts.year !== year) continue;
+    if (month !== undefined && createdParts.month !== month) continue;
     created += 1;
 
     const event = row.startDate;

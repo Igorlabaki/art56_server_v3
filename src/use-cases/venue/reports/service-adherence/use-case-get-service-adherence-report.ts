@@ -13,7 +13,7 @@ class GetServiceAdherenceReportUseCase {
     async execute(userId: string | undefined, params: ReportParams) {
         await this.authorizer.assert(userId, params.venueId);
         const rows = await this.proposalRepository.serviceAdherenceRows(
-            approvedInYearWhere(params.venueId, params.year, params.eventCategory),
+            approvedInYearWhere(params.venueId, params.year, params.eventCategory, params.month),
         );
         return reportEnvelope(
             buildServiceAdherence(rows, params.year, params.eventCategory ?? null),

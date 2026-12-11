@@ -10,14 +10,15 @@ import { ServiceQuoteLine } from "../../functions/quote-service-lines";
 import { MonthlyAverageProposal, yearsProposalWhere } from "../../functions/monthly-average-by-years";
 import { revenueEventWhere, revenueYears } from "../../functions/same-month-revenue-by-year";
 import { OCCUPANCY_GROUPS } from "../../functions/report-occupancy";
-import { reportYearRange } from "../../functions/report-year-range";
+import { reportPeriodRange, reportYearRange } from "../../functions/report-year-range";
 import { eventCategoryCounts } from "../../functions/event-category";
 import { createWithUniquePublicCode, proposalPublicLookup, resolveProposalId } from "../../functions/proposal-public-key";
 import { proposalServiceWrite, syncProposalServiceIds } from "../../functions/proposal-service-sync";
 import { HttpBadRequestError } from "../../errors/errors-type/htttp-bad-request-error";
 import { HttpConflictError } from "../../errors/errors-type/htttp-conflict-error";
 import { HttpUnavailableError } from "../../errors/errors-type/http-unavailable-error";
-import { attributionWanted, commercialParams, loadReplay, readOrigin, saveSnapshot } from "../../use-cases/partners/attribute";
+import { trafficSourceCounts } from "../../functions/traffic-source-counts";
+import { attributionWanted, commercialParams, loadReplay, lockReferralOrigin, readOrigin, saveSnapshot } from "../../use-cases/partners/attribute";
 import { partnerWritesEnabled } from "../../functions/partner-activation";
 import { assertProposalHistoryKept, protectClosedCommission } from "../../use-cases/partners/protect";
 
@@ -61,6 +62,7 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
   constructor(private readonly prisma: PrismaClient) { }
 
   async createPerPerson(params: CreateProposalInDbParams): Promise<Proposal | null> {
+    lockReferralOrigin(params);
     const {
       serviceIds, serviceLines, venueId, rentalPricing,
       referralCode: _referralCode, submissionKey: _submissionKey, attributionRequestHash: _requestHash,
@@ -87,6 +89,7 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
   }
 
   async createPerDay(params: CreateProposalInDbParams): Promise<Proposal | null> {
+    lockReferralOrigin(params);
     const {
       serviceIds, serviceLines, rentalPricing,
       referralCode: _referralCode, submissionKey: _submissionKey, attributionRequestHash: _requestHash,
@@ -254,13 +257,13 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
     }
   }
 
-  async trafficCount({ year, venueId, approved }: GetTrafficCountVenueDbSchema): Promise<TrafegoCountResponse | null> {
+  async trafficCount({ year, venueId, approved, month }: GetTrafficCountVenueDbSchema): Promise<TrafegoCountResponse | null> {
     const where = {
       venueId,
       ...(approved && {
         approved: true,
       }),
-      startDate: reportYearRange(year),
+      startDate: reportPeriodRange(year, month),
     };
     const [trafegoCounts, categoryCounts] = await Promise.all([
       this.prisma.proposal.groupBy({
@@ -282,35 +285,10 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
       }),
     ]);
 
-    const proposalAccount = trafegoCounts.reduce(
-      (acc, curr) => acc + curr._count.trafficSource,
-      0
-    );
-
-    const trafficData = {
-      all: proposalAccount,
-      google:
-        trafegoCounts.find((item) => item.trafficSource === "GOOGLE")?._count
-          .trafficSource || 0,
-      instagram:
-        trafegoCounts.find((item) => item.trafficSource === "INSTAGRAM")?._count
-          .trafficSource || 0,
-      tikTok:
-        trafegoCounts.find((item) => item.trafficSource === "TIKTOK")?._count
-          .trafficSource || 0,
-      facebook:
-        trafegoCounts.find((item) => item.trafficSource === "FACEBOOK")?._count
-          .trafficSource || 0,
-      friend:
-        trafegoCounts.find((item) => item.trafficSource === "FRIEND")?._count
-          .trafficSource || 0,
-      other:
-        trafegoCounts.find((item) => item.trafficSource === "OTHER")?._count
-          .trafficSource || 0,
-      airbnb:
-        trafegoCounts.find((item) => item.trafficSource === "AIRBNB")?._count
-          .trafficSource || 0,
-    };
+    const trafficData = trafficSourceCounts(trafegoCounts.map((item) => ({
+      trafficSource: item.trafficSource,
+      count: item._count.trafficSource,
+    })));
 
     // Criar lista apenas com as fontes de tráfego (excluindo "all")
     const trafegoList = Object.keys(trafficData)

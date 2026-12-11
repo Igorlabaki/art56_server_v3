@@ -27,7 +27,7 @@ import { GoalRepositoryInterface } from "../../../repositories/interface/goal-re
 import { UserVenuePermissionRepositoryInterface } from "../../../repositories/interface/user-venue-permission-repository-interface";
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
 import { authorizeRentalCreation, negotiatedRental, quoteRental, rentalNights, rentalWrite, resolveRental } from "../rental-pricing";
-import { armAttributionReplay, prepareAttribution } from "../../partners/attribute";
+import { armAttributionReplay, lockReferralOrigin, prepareAttribution } from "../../partners/attribute";
 
 
 class CreateProposalPerDayUseCase {
@@ -44,6 +44,7 @@ class CreateProposalPerDayUseCase {
     ) { }
 
     async execute(params: CreateProposalPerDayRequestParamsSchema, authUserId: string | null = null, now = new Date()) {
+        lockReferralOrigin(params);
         prepareAttribution(params);
         armAttributionReplay(this.proposalRepository, this.notificationRepository, this.historyRepository);
         let createProposalPerDayInDb: CreateProposalInDbParams;

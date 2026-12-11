@@ -1,5 +1,5 @@
 import { OCCUPANCY_GROUPS } from "./report-occupancy";
-import { reportYearRange } from "./report-year-range";
+import { reportPeriodRange } from "./report-year-range";
 import { median } from "./report-lead-time";
 import { civilDayNumber, REPORT_TIME_ZONE } from "./local-date";
 
@@ -43,6 +43,7 @@ export interface VisitStudyReport {
 
 export interface VisitStudyInput {
   year: number;
+  month?: number;
   now: Date;
   visits: VisitStudyVisit[];
   proposals: VisitStudyProposal[];
@@ -82,7 +83,7 @@ function comparisonGroup(rows: VisitStudyComparisonRow[], hasVisit: boolean): Vi
 
 export function buildVisitStudy(input: VisitStudyInput): VisitStudyReport {
   const nowWall = wallClockNow(input.now);
-  const range = reportYearRange(input.year);
+  const range = reportPeriodRange(input.year, input.month);
   const approvedById = new Map(input.proposals.map((proposal) => [proposal.id, proposal.approved]));
   const visits = { held: 0, upcoming: 0, unlinked: 0 };
   const anchors = new Map<string, Date>();

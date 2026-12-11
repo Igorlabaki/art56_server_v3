@@ -55,7 +55,7 @@ export const updateProposalInDbParam = z.object({
         })).optional(),
         type: z.enum(["PRODUCTION", "BARTER", "OTHER", "EVENT", "OVERNIGHT"]).optional(),
         eventCategory: z.enum(EVENT_CATEGORIES).nullable().optional(),
-        trafficSource: z.enum(["AIRBNB", "GOOGLE", "INSTAGRAM", "TIKTOK", "OTHER", "FRIEND", "FACEBOOK"]).optional(),
+        trafficSource: z.enum(["AIRBNB", "GOOGLE", "INSTAGRAM", "TIKTOK", "OTHER", "FRIEND", "FACEBOOK", "SELLER", "CHATGPT"]).optional(),
     })
 });
 

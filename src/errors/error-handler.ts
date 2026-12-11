@@ -9,6 +9,7 @@ import { HttDateEventAvailableError } from "./errors-type/http-date-not-availabl
 import { HttpInvalidCredentialsError } from "./errors-type/http-invalid-credentials-error";
 import { HttpForbiddenError } from "./errors-type/http-forbidden-error";
 import { HttpUnavailableError } from "./errors-type/http-unavailable-error";
+import { PreparationConflictError, PreparationDisabledError } from "../use-cases/proposal/prepare-event-services/errors";
 import { PrismaClientKnownRequestError, PrismaClientValidationError } from "@prisma/client/runtime/library";
 
 export const handleErrors = (error: any) => {
@@ -31,6 +32,24 @@ export const handleErrors = (error: any) => {
                 title: error.name,
                 message: error.message,
             }
+        };
+    }
+
+    if (error instanceof PreparationConflictError) {
+        return {
+            statusCode: 409,
+            body: {
+                title: error.name,
+                message: error.message,
+                current: error.current,
+            },
+        };
+    }
+
+    if (error instanceof PreparationDisabledError) {
+        return {
+            statusCode: error.statusCode,
+            body: { title: error.name, message: error.message },
         };
     }
 
