@@ -12,6 +12,7 @@ import {
     openFixedPortal,
     openPortalSession,
     PORTAL_DENIED,
+    PORTAL_PLATFORM_HOST,
     PORTAL_DISABLED,
     PortalIdentity,
     PortalOrder,
@@ -419,6 +420,67 @@ describe("portal do parceiro", () => {
         const router = readFileSync(resolve(__dirname, "../../router/partner-portal.ts"), "utf8");
         const openRoute = router.slice(router.indexOf('router.get("/open"'), router.indexOf('router.post("/session"'));
         expect(openRoute).not.toMatch(/secret|#k=|query\.k/);
+    });
+
+    it("o dashboard publicado abre a sessão do vendedor e outro vercel.app continua recusado", async () => {
+        const previous = process.env.NODE_ENV;
+        process.env.NODE_ENV = "production";
+        delete process.env.PARTNER_ACCESS_ENABLED;
+        try {
+            const { store, limiter } = boot();
+            const seller = store.rows[0];
+            seller.sellerManaged = true;
+            seller.contactId = null;
+            seller.profileName = "Marina";
+            seller.hosts = ["casa.example", PORTAL_PLATFORM_HOST];
+            const opened = await openPortalSession(store, {
+                secret: "segredo-valido",
+                venueKey: "Casa",
+                host: "event-hub-dashboard.vercel.app",
+                origin: "https://event-hub-dashboard.vercel.app",
+                ip: "203.0.113.50",
+                requireSeller: true,
+            }, limiter, NOW);
+            const page = await readPortal(store, {
+                session: opened.session,
+                origin: "https://event-hub-dashboard.vercel.app/",
+                requireSeller: true,
+            }, NOW);
+            expect(page.profile.name).toBe("Marina");
+            expect(JSON.stringify(page)).not.toContain("segredo-valido");
+
+            const refused = await Promise.all([
+                openPortalSession(store, {
+                    secret: "segredo-valido",
+                    venueKey: "Casa",
+                    host: "outro.vercel.app",
+                    origin: "https://outro.vercel.app",
+                    ip: "203.0.113.51",
+                    requireSeller: true,
+                }, createOriginLimiter(20, 60_000), NOW),
+                openPortalSession(store, {
+                    secret: "segredo-valido",
+                    venueKey: "Casa",
+                    host: "event-hub-dashboard.vercel.app.evil.com",
+                    origin: "https://event-hub-dashboard.vercel.app",
+                    ip: "203.0.113.52",
+                    requireSeller: true,
+                }, createOriginLimiter(20, 60_000), NOW),
+                openPortalSession(store, {
+                    secret: "segredo-valido",
+                    venueKey: "Casa",
+                    host: PORTAL_PLATFORM_HOST,
+                    origin: "https://outro.example",
+                    ip: "203.0.113.53",
+                    requireSeller: true,
+                }, createOriginLimiter(20, 60_000), NOW),
+            ].map((attempt) => attempt.catch((error) => error)));
+            expect(refused.map((error) => error.status)).toEqual([401, 401, 401]);
+            expect(JSON.stringify(refused)).not.toContain("segredo-valido");
+        } finally {
+            if (previous === undefined) delete process.env.NODE_ENV;
+            else process.env.NODE_ENV = previous;
+        }
     });
 
     it("localhost com porta abre fora de produção e produção recusa", async () => {
