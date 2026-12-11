@@ -52,21 +52,33 @@ function payoutData(input: ReturnType<typeof parseSellerSettings>) {
     };
 }
 
-function sellerError(res: Response, error: unknown) {
+const DUPLICATE_SELLER = "Já existe um vendedor vinculado a este parceiro.";
+
+export function sellerFailure(error: unknown): { status: number; body: { message: string; code?: string } } {
     if (error instanceof ZodError) {
-        return res.status(400).json({ message: "Confira os dados do vendedor." });
+        return { status: 400, body: { message: "Confira os dados do vendedor." } };
     }
     if (error instanceof PartnerAccessError) {
-        return res.status(error.status).json({ message: error.message, code: error.errorCode });
+        return { status: error.status, body: { message: error.message, code: error.errorCode } };
     }
     if (error instanceof SettlementError) {
-        return res.status(error.status).json({ message: error.message, code: error.errorCode });
+        return { status: error.status, body: { message: error.message, code: error.errorCode } };
     }
-    if (error instanceof PartnerLinkError
-        || (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")) {
-        return res.status(409).json({ message: "Já existe um vendedor vinculado a este parceiro." });
+    if (error instanceof PartnerLinkError && error.code === "WRITES_DISABLED") {
+        return { status: 403, body: { message: "Acesso negado.", code: "WRITES_DISABLED" } };
     }
-    return res.status(500).json({ message: "Não foi possível concluir a operação." });
+    if (error instanceof PartnerLinkError && error.code === "DUPLICATE") {
+        return { status: 409, body: { message: DUPLICATE_SELLER } };
+    }
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        return { status: 409, body: { message: DUPLICATE_SELLER } };
+    }
+    return { status: 500, body: { message: "Não foi possível concluir a operação." } };
+}
+
+function sellerError(res: Response, error: unknown) {
+    const failure = sellerFailure(error);
+    return res.status(failure.status).json(failure.body);
 }
 
 async function assertSupplier(tx: Prisma.TransactionClient, venueId: string, contactId: string | null) {
@@ -269,7 +281,7 @@ sellerRoutes.post("/:sellerId/payments/:movementId/reversals", sellerAccess("cor
     }
 });
 
-const sellerCredentials = new PartnerAccessService(new PrismaPartnerAccessRepository(prisma));
+const sellerCredentials = new PartnerAccessService(new PrismaPartnerAccessRepository(prisma, { partnerWriteGate: false }));
 const sellerPortalStore = new PrismaPortalStore(prisma);
 
 sellerRoutes.get("/:sellerId/preview", sellerAccess("manage"), sellerAccess("ledger"), async (req, res) => {

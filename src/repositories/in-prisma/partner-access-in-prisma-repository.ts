@@ -32,10 +32,18 @@ type PartnershipRow = {
 };
 
 export class PrismaPartnerAccessRepository implements PartnerAccessRepository {
-    constructor(private prisma: PrismaClient) {}
+    constructor(
+        private prisma: PrismaClient,
+        private options: { partnerWriteGate?: boolean } = {},
+    ) {}
 
     private assertWrites(): void {
         if (!partnerWritesEnabled()) throw new PartnerLinkError("WRITES_DISABLED");
+    }
+
+    private assertCredentialWrites(): void {
+        if (this.options.partnerWriteGate === false) return;
+        this.assertWrites();
     }
 
     async findContact(contactId: string): Promise<PartnerContactRow | null> {
@@ -150,7 +158,7 @@ export class PrismaPartnerAccessRepository implements PartnerAccessRepository {
         expiresAt: string;
         actorId: string;
     }): Promise<PartnershipView | null> {
-        this.assertWrites();
+        this.assertCredentialWrites();
         const current = await this.prisma.partnership.findUnique({ where: { id: input.id } });
         if (!current || current.version !== input.expectedVersion) return null;
         const updated = await this.prisma.partnership.updateMany({
@@ -183,7 +191,7 @@ export class PrismaPartnerAccessRepository implements PartnerAccessRepository {
         actorId: string;
         revokedAt: string;
     }): Promise<"revoked" | "already" | "conflict"> {
-        this.assertWrites();
+        this.assertCredentialWrites();
         const current = await this.prisma.partnership.findUnique({ where: { id: input.id } });
         if (!current || current.version !== input.expectedVersion) return "conflict";
         if (!current.secretHash || current.revokedAt) return "already";
