@@ -1,6 +1,8 @@
 import { DeleteObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import sharp from "sharp";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import multer from "multer";
+import { handleErrors } from "../errors/error-handler";
 import { HttpBadRequestError } from "../errors/errors-type/htttp-bad-request-error";
 import { SERVICE_IMAGE_MAX_BYTES } from "./service-image";
 
@@ -10,7 +12,7 @@ vi.mock("../services/upload-config-sw", () => ({
     s3Client: { send },
 }));
 
-import { assertContactLogoFile, contactLogoKey } from "./contact-logo";
+import { assertContactLogoFile, contactLogoKey, contactLogoUploadError, CONTACT_LOGO_MAX_BYTES, CONTACT_LOGO_SIZE_MESSAGE } from "./contact-logo";
 import { deleteContactLogo, uploadContactLogo } from "./contact-logo-storage";
 
 const bucket = "logo-test-bucket";
@@ -28,7 +30,15 @@ describe("logo do contato", () => {
             expect(() => assertContactLogoFile({ size: 100, mimetype })).not.toThrow();
         }
         expect(() => assertContactLogoFile({ size: 100, mimetype: "image/svg+xml" })).toThrow(HttpBadRequestError);
-        expect(() => assertContactLogoFile({ size: SERVICE_IMAGE_MAX_BYTES + 1, mimetype: "image/jpeg" })).toThrow(HttpBadRequestError);
+        expect(CONTACT_LOGO_MAX_BYTES).toBe(SERVICE_IMAGE_MAX_BYTES);
+        expect(() => assertContactLogoFile({ size: CONTACT_LOGO_MAX_BYTES + 1, mimetype: "image/jpeg" })).toThrow(CONTACT_LOGO_SIZE_MESSAGE);
+    });
+
+    it("traduz o limite do multer em 400 com frase pronta", () => {
+        const mapped = contactLogoUploadError(new multer.MulterError("LIMIT_FILE_SIZE"));
+        const response = handleErrors(mapped);
+        expect(response.statusCode).toBe(400);
+        expect(response.body.message).toBe(CONTACT_LOGO_SIZE_MESSAGE);
     });
 
     it("so apaga chave contact-logo do bucket do projeto", () => {

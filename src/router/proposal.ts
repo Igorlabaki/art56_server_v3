@@ -19,6 +19,7 @@ import { quoteProposalFactory } from "../use-cases/proposal/quote-proposal/facto
 import { AuthenticatedRequest } from "../types/authenticated-request";
 import { handleErrors } from "../errors/error-handler";
 import { acceptServiceRevision, publishServiceRevision, readServiceRevision, serviceRevisionInput } from "../use-cases/proposal/proposal-service-revision";
+import { getServicePreparation, postServicePreparationConfirm, putServicePreparation } from "../use-cases/proposal/prepare-event-services/http";
 import { managePoll, managePublicOptionPoll, readPoll, readPublicOptionPoll, votePoll, writePublicPollVote } from "../use-cases/proposal/proposal-option-polls";
 import {
     chooseProposalOption, confirmPublicProposalOption, readProposalOptionEditor,
@@ -28,6 +29,18 @@ import {
 
 
 const proposalRoutes = Router()
+
+proposalRoutes.get("/service-preparation/:proposalId", ensureAuthenticate, async (req, res) => {
+    await getServicePreparation(req as AuthenticatedRequest, res);
+});
+
+proposalRoutes.put("/service-preparation/:proposalId/:serviceId/dates/:dateEventId", ensureAuthenticate, async (req, res) => {
+    await putServicePreparation(req as AuthenticatedRequest, res);
+});
+
+proposalRoutes.post("/service-preparation/:proposalId/:serviceId/confirm", ensureAuthenticate, async (req, res) => {
+    await postServicePreparationConfirm(req as AuthenticatedRequest, res);
+});
 
 proposalRoutes.post("/service-revisions/:proposalId", ensureAuthenticate, async (req, res) => {
     try {

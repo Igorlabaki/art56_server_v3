@@ -55,6 +55,7 @@ model User {
   histories                History[]
   refreshToken             RefreshToken[]
   userOrganizations        UserOrganization[]
+  confirmedEventScales     EventServiceScale[]
 
   platformAdmin             PlatformAdmin?
 
@@ -193,6 +194,7 @@ model Proposal {
   optionAcceptances   ProposalOptionAcceptance[]
   optionPolls         ProposalOptionPoll[]
   serviceRevisions    ProposalServiceRevision[]
+  eventServiceScales  EventServiceScale[]
   referral            Referral?
   partnerSubmission   PartnerSubmission?
 
@@ -675,6 +677,7 @@ model Venue {
   partnerCommissions     PartnerCommission[]
   partnerMovements       PartnerMovement[]
   partnerAudits          PartnerAudit[]
+  eventServiceScales     EventServiceScale[]
 
   @@index([organizationId])
   @@map("venue")
@@ -860,6 +863,7 @@ model Contact {
   logoUrl      String?
   description  String?              @db.VarChar(400)
   indications  ProposalIndication[]
+  eventScales  EventServiceScaleContact[]
   partnership  Partnership?
 
   @@index([venueId])
@@ -1456,4 +1460,41 @@ model PartnerAudit {
   @@index([commissionId])
   @@index([venueId, partnershipId, createdAt])
   @@map("partner_audit")
+}
+
+model EventServiceScale {
+  id                String                     @id @default(uuid())
+  venueId           String
+  proposalId        String
+  serviceId         String
+  dateEventId       String
+  cycle             Int
+  version           Int                        @default(0)
+  activeKey         String?                    @unique @db.VarChar(191)
+  confirmedAt       DateTime?
+  confirmedByUserId String?
+  endedAt           DateTime?
+  createdAt         DateTime                   @default(now())
+  venue             Venue                      @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  proposal          Proposal                   @relation(fields: [proposalId], references: [id], onDelete: Cascade)
+  confirmedBy       User?                      @relation(fields: [confirmedByUserId], references: [id], onDelete: SetNull)
+  contacts          EventServiceScaleContact[]
+
+  @@unique([proposalId, serviceId, dateEventId, cycle])
+  @@index([venueId])
+  @@index([proposalId])
+  @@map("event_service_scale")
+}
+
+model EventServiceScaleContact {
+  id        String            @id @default(uuid())
+  scaleId   String
+  contactId String
+  position  Int               @default(0)
+  scale     EventServiceScale @relation(fields: [scaleId], references: [id], onDelete: Cascade)
+  contact   Contact           @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  @@unique([scaleId, contactId])
+  @@index([contactId])
+  @@map("event_service_scale_contact")
 }
