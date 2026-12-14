@@ -1,7 +1,6 @@
 import { Router } from "express"
 import { rentalCategoryRoutes } from "./rental-categories";
 import { ensureAuthenticate } from "../middleware/ensureAuthenticate";
-import { listVenueFactory } from "../use-cases/venue/list-venue/factory-list-venue";
 import { deleteVenueFactory } from "../use-cases/venue/delete-venue/factory-delete-venue";
 import { createVenueFactory } from "../use-cases/venue/create-venue/factory-create-session";
 import { getVenuebyidFactory } from "../use-cases/venue/get-by-id-venue/factory-get-by-id-venue";
@@ -34,6 +33,10 @@ import { deleteVenueDomainFactory, getVenueDomainFactory, resolveVenueDomainFact
 
 
 import { scheduleOpportunitiesController } from "../use-cases/venue/schedule-opportunities/schedule-opportunities-controller";
+import { requireVenueScope, venueBody, venueParam, venueQuery } from "../middleware/venue-membership";
+import { accessActor, accessHandler, accessIdentifier } from "./venue-access";
+import { organizationRights, insufficientVenuePermission, venueMembership } from "../use-cases/venue-access/policy";
+import prisma from "../services/prisma-client";
 
 const venueRoutes = Router()
 venueRoutes.get("/:venueId/schedule/opportunities", ensureAuthenticate, async (req, res) => {
@@ -131,13 +134,17 @@ const venueImages = upload.fields([
     { name: "favicon", maxCount: 1 },
 ]);
 // Register
-venueRoutes.post("/create",ensureAuthenticate, venueImages, async (req, res) => {
+venueRoutes.post("/create", ensureAuthenticate, venueImages, accessHandler(async (req, res) => {
+    const organizationId = accessIdentifier.parse(req.body.organizationId);
+    const actor = accessActor(req);
+    if (!(await organizationRights(prisma, organizationId, actor)).has("EDIT_ORG_VENUES")) throw insufficientVenuePermission();
+    req.body.userId = actor;
     const controller = createVenueFactory();  // Cria o controlador
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
-})
+}));
 // List
 venueRoutes.get("/list?:organizationId?/:name?",ensureAuthenticate, async (req, res) => {
-    const controller = listVenueFactory();  // Cria o controlador
+    const controller = listPermittedVenueFactory();
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
 })
 
@@ -147,22 +154,31 @@ venueRoutes.get("/permittedVenueList?:organizationId?/:name?/:userId?",ensureAut
 })
 
 // List
-venueRoutes.get("/trafficCount?:venueId/:year?/:approved?",ensureAuthenticate, async (req, res) => {
+venueRoutes.get("/trafficCount?:venueId/:year?/:approved?", ensureAuthenticate, requireVenueScope(venueQuery), async (req, res) => {
     const controller = getVenueTrafficCountFactory();  // Cria o controlador
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
 })
 
 // List
-venueRoutes.get("/analysisByMonth?:venueId/:year?/:approved?",ensureAuthenticate, async (req, res) => {
+venueRoutes.get("/analysisByMonth?:venueId/:year?/:approved?", ensureAuthenticate, requireVenueScope(venueQuery), async (req, res) => {
     const controller = getVenueAnalysiByMonthFactory();  // Cria o controlador
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
 })
 
 // Get by Id
-venueRoutes.get("/getById?:venueId?/:userId?", async (req, res) => {
+venueRoutes.get("/getById", (req, res, next) => {
+    if (req.query.userId !== undefined) return ensureAuthenticate(req, res, next);
+    next();
+}, accessHandler(async (req, res) => {
+    if (req.query.userId !== undefined) {
+        const actor = accessActor(req);
+        await venueMembership(prisma, accessIdentifier.parse(req.query.venueId), actor);
+        req.query.userId = actor;
+        res.setHeader("Cache-Control", "no-store");
+    }
     const controller = getVenuebyidFactory();  // Cria o controlador
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
-})
+}));
 
 // Get by Id
 venueRoutes.get("/getWebData/:venueId?", async (req, res) => {
@@ -171,30 +187,36 @@ venueRoutes.get("/getWebData/:venueId?", async (req, res) => {
 })
 
 // Update
-venueRoutes.put("/update",ensureAuthenticate, venueImages, async (req, res) => {
+venueRoutes.put("/update", ensureAuthenticate, venueImages, requireVenueScope(venueBody, ["EDIT_VENUE_INFO"]), async (req, res) => {
+    req.body.userId = accessActor(req);
     const controller = updateVenueFactory();  // Cria o controlador
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
 })
 // Update
-venueRoutes.put("/update/payment-info",ensureAuthenticate, async (req, res) => {
+venueRoutes.put("/update/payment-info", ensureAuthenticate, requireVenueScope(venueBody, ["EDIT_VENUE_PRICES"]), async (req, res) => {
+    req.body.userId = accessActor(req);
     const controller = updateVenuePaymentInfoFactory();  // Cria o controlador
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
 })
 // Update
-venueRoutes.put("/update/info",ensureAuthenticate, async (req, res) => {
+venueRoutes.put("/update/info", ensureAuthenticate, requireVenueScope(venueBody, ["EDIT_VENUE_INFO"]), async (req, res) => {
+    req.body.userId = accessActor(req);
     const controller = updateVenueInfoFactory();  // Cria o controlador
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
 })
 
 
 // Delete
-venueRoutes.delete("/delete/:venueId",ensureAuthenticate, async (req, res) => {
+venueRoutes.delete("/delete/:venueId", ensureAuthenticate, accessHandler(async (req, res) => {
+    const actor = accessActor(req);
+    const { venue } = await venueMembership(prisma, accessIdentifier.parse(req.params.venueId), actor);
+    if (!(await organizationRights(prisma, venue.organizationId, actor)).has("EDIT_ORG_VENUES")) throw insufficientVenuePermission();
     const controller = deleteVenueFactory();  // Cria o controlador
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
-})
+}));
 
 // Analytics
-venueRoutes.get("/analytics/:venueId",ensureAuthenticate, async (req, res) => {
+venueRoutes.get("/analytics/:venueId", ensureAuthenticate, requireVenueScope(venueParam), async (req, res) => {
     const controller = makeGetVenueAnalyticsController();
     await controller.handle(req, res);
 });

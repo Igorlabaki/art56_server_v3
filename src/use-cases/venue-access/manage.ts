@@ -1,0 +1,205 @@
+import { Prisma, PrismaClient } from "@prisma/client";
+import {
+    allowedDelegation, EDIT_ORG_PERMISSIONS, insufficientVenuePermission, lockAccessOrganization,
+    MANAGE_VENUE_ACCESS, requireOrganizationRights, VenueAccessError, venueAccessNotFound,
+    venueMembership, venuePermissions,
+} from "./policy";
+
+const membershipView = {
+    userId: true,
+    user: { select: { username: true } },
+    userOrganizationPermission: { select: { permissions: true } },
+} satisfies Prisma.UserOrganizationSelect;
+
+const rowInclude = { userOrganization: { select: membershipView } } satisfies Prisma.UserVenuePermissionInclude;
+type Row = Prisma.UserVenuePermissionGetPayload<{ include: typeof rowInclude }>;
+type Page = { cursor?: string; search?: string; limit: number };
+type Change = { action: "grant" | "edit"; permissions: string[]; role?: string } | { action: "revoke" };
+type AccessMode = "venue" | "organization";
+
+const conflict = (message: string, code = "VENUE_ACCESS_CONFLICT") => new VenueAccessError(409, code, message);
+const revision = (row: Row) => `"${row.id}:${row.accessRevision}"`;
+
+function protectedTarget(actor: string, row: Row): boolean {
+    return row.userOrganization.userId === actor
+        || venuePermissions(row.permissions).has(MANAGE_VENUE_ACCESS)
+        || venuePermissions(row.userOrganization.userOrganizationPermission?.permissions).has(EDIT_ORG_PERMISSIONS);
+}
+
+function present(row: Row, actor: string) {
+    const allowed = !protectedTarget(actor, row);
+    return {
+        userId: row.userOrganization.userId,
+        name: row.userOrganization.user.username,
+        permissions: [...venuePermissions(row.permissions)],
+        revision: revision(row),
+        canEdit: allowed,
+        canRevoke: allowed,
+    };
+}
+
+async function localManager(db: Prisma.TransactionClient, venueId: string, actor: string) {
+    const { venue, permissions } = await venueMembership(db, venueId, actor);
+    if (!venuePermissions(permissions).has(MANAGE_VENUE_ACCESS)) throw insufficientVenuePermission();
+    return { venue, delegablePermissions: allowedDelegation(permissions) };
+}
+
+function pageWhere({ cursor, search }: Page) {
+    return { ...(cursor && { id: { gt: cursor } }), ...(search && { user: { username: { contains: search } } }) };
+}
+
+export async function listVenueAccess(db: Prisma.TransactionClient, venueId: string, actor: string, page: Page) {
+    const { venue, delegablePermissions } = await localManager(db, venueId, actor);
+    const rows = await db.userVenuePermission.findMany({
+        where: {
+            venueId, ...(page.cursor && { id: { gt: page.cursor } }),
+            userOrganization: {
+                organizationId: venue.organizationId,
+                ...(page.search && { user: { username: { contains: page.search } } }),
+            },
+        },
+        include: rowInclude, orderBy: { id: "asc" }, take: page.limit + 1,
+    });
+    const items = rows.slice(0, page.limit);
+    return {
+        venue: { id: venue.id, name: venue.name },
+        delegablePermissions,
+        users: items.map((row) => present(row, actor)),
+        nextCursor: rows.length > page.limit ? items[items.length - 1].id : null,
+    };
+}
+
+export async function listVenueAccessCandidates(db: Prisma.TransactionClient, venueId: string, actor: string, page: Page) {
+    const { venue } = await localManager(db, venueId, actor);
+    const rows = await db.userOrganization.findMany({
+        where: {
+            ...pageWhere(page), organizationId: venue.organizationId, userId: { not: actor },
+            userVenuePermissions: { none: { venueId } },
+            userOrganizationPermission: { isNot: { permissions: { contains: EDIT_ORG_PERMISSIONS } } },
+        },
+        select: { id: true, ...membershipView }, orderBy: { id: "asc" }, take: page.limit + 1,
+    });
+    const items = rows.slice(0, page.limit);
+    return {
+        users: items.map((row) => ({ userId: row.userId, name: row.user.username })),
+        nextCursor: rows.length > page.limit ? items[items.length - 1].id : null,
+    };
+}
+
+export async function requireRemainingManager(
+    db: Prisma.TransactionClient, venueId: string, organizationId: string, removingMembershipId: string,
+) {
+    const peers = await db.userVenuePermission.findMany({
+        where: {
+            venueId, userOrganizationId: { not: removingMembershipId },
+            userOrganization: { organizationId },
+        },
+        select: { permissions: true },
+    });
+    if (!peers.some((row) => venuePermissions(row.permissions).has(MANAGE_VENUE_ACCESS))) {
+        throw conflict("Conceda a gestão a outro usuário antes de remover o último responsável.", "VENUE_LAST_MANAGER");
+    }
+}
+
+type ChangeVenueAccess = {
+    venueId: string; actor: string; userId?: string; accessId?: string; organizationId?: string;
+    expectedRevision?: string; mode: AccessMode; change: Change;
+};
+
+export async function changeVenueAccess(db: PrismaClient, input: ChangeVenueAccess) {
+    return db.$transaction((tx) => changeVenueAccessInTransaction(tx, input), {
+        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+    });
+}
+
+export async function changeVenueAccessInTransaction(tx: Prisma.TransactionClient, input: ChangeVenueAccess) {
+    const { venueId, actor, mode, change } = input;
+    if (!input.userId && !input.accessId) throw venueAccessNotFound();
+    const venue = await tx.venue.findUnique({ where: { id: venueId }, select: { organizationId: true } });
+    if (!venue || (input.organizationId && input.organizationId !== venue.organizationId)) throw venueAccessNotFound();
+    const { organizationId } = venue;
+    await lockAccessOrganization(tx, organizationId);
+
+    let delegable: string[] = [];
+    if (mode === "organization") await requireOrganizationRights(tx, organizationId, actor, "edit");
+    else delegable = (await localManager(tx, venueId, actor)).delegablePermissions;
+
+    const current = await tx.userVenuePermission.findFirst({
+        where: {
+            venueId, ...(input.accessId && { id: input.accessId }),
+            userOrganization: { organizationId, ...(input.userId && { userId: input.userId }) },
+        },
+        include: rowInclude,
+    });
+    if (current && mode === "venue" && protectedTarget(actor, current)) throw insufficientVenuePermission();
+    if (mode === "venue" && input.userId === actor) throw insufficientVenuePermission();
+    if (change.action === "grant" && current) throw conflict("Este usuário já tem acesso à casa.");
+    if (!current && change.action !== "grant") {
+        if (mode === "venue" && change.action === "revoke") {
+            const eligible = await tx.userOrganization.findUnique({
+                where: { userId_organizationId: { userId: input.userId!, organizationId } }, select: { id: true },
+            });
+            if (eligible) return null;
+        }
+        throw venueAccessNotFound();
+    }
+    if (current && mode === "venue" && input.expectedRevision !== revision(current)) {
+        throw conflict("O acesso mudou. Atualize a lista e tente novamente.");
+    }
+    const requested = change.action === "revoke" ? [] : [...new Set(change.permissions)];
+    const before = [...venuePermissions(current?.permissions)];
+    if (mode === "venue" && requested.some((permission) => !delegable.includes(permission))) {
+        throw insufficientVenuePermission();
+    }
+    const after = mode === "venue" && change.action === "edit"
+        ? [...before.filter((permission) => !delegable.includes(permission)), ...requested]
+        : requested;
+    if (change.action === "revoke" || !after.includes(MANAGE_VENUE_ACCESS)) {
+        if (current && before.includes(MANAGE_VENUE_ACCESS)) {
+            await requireRemainingManager(tx, venueId, organizationId, current.userOrganizationId);
+        }
+    }
+
+    const target = current?.userOrganization ?? await tx.userOrganization.findUnique({
+        where: { userId_organizationId: { userId: input.userId!, organizationId } }, select: membershipView,
+    });
+    if (!target) throw venueAccessNotFound();
+    if (!current && mode === "venue"
+        && venuePermissions(target.userOrganizationPermission?.permissions).has(EDIT_ORG_PERMISSIONS)) {
+        throw insufficientVenuePermission();
+    }
+    const unchanged = current && change.action === "edit" && before.length === after.length
+        && before.every((permission) => after.includes(permission))
+        && (change.role === undefined || change.role === current.role);
+    if (unchanged) return { row: current, user: present(current, actor) };
+
+    let saved: Row;
+    switch (change.action) {
+        case "grant":
+            saved = await tx.userVenuePermission.create({
+                data: {
+                    venue: { connect: { id: venueId } }, role: change.role, permissions: after.join(","),
+                    userOrganization: { connect: { userId_organizationId: { userId: target.userId, organizationId } } },
+                },
+                include: rowInclude,
+            });
+            break;
+        case "edit":
+            saved = await tx.userVenuePermission.update({
+                where: { id: current!.id },
+                data: { permissions: after.join(","), role: change.role, accessRevision: { increment: 1 } },
+                include: rowInclude,
+            });
+            break;
+        case "revoke":
+            saved = await tx.userVenuePermission.delete({ where: { id: current!.id }, include: rowInclude });
+    }
+    await tx.venueAccessAudit.create({
+        data: {
+            venueId, organizationId, actorUserId: actor, targetUserId: target.userId, action: change.action,
+            before: current ? JSON.stringify(before) : null,
+            after: change.action === "revoke" ? null : JSON.stringify(after),
+        },
+    });
+    return { row: saved, user: present(saved, actor) };
+}

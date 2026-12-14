@@ -6,6 +6,7 @@ import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-reso
 import { DocumentRepositoryInterface } from "../../../repositories/interface/document-repository-interface";
 import { PaymentRepositoryInterface } from "../../../repositories/interface/payment-repository-interface";
 import { ProposalRepositoryInterface } from "../../../repositories/interface/proposal-repository-interface";
+import { documentFilePath } from "../../../services/venue-private-file";
 class DeleteDocumentUseCase {
     constructor(
         private documentRepository: DocumentRepositoryInterface, 
@@ -57,9 +58,7 @@ class DeleteDocumentUseCase {
         const formatedResponse = {
             success: true,
             message: `Documento deletado com sucesso`,
-            data: {
-                ...deletedDocument
-            },
+            data: deletedDocument ? documentFilePath(deletedDocument) : {},
             count: 1,
             type: "Document"
         }

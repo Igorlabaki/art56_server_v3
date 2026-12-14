@@ -4,6 +4,7 @@ import { UpdateDocumentUseCase } from "./use-case-update-document";
 import { updateDocumentSchema } from "../../../zod/document/update-document-params-schema";
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error";
 import { DeleteObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+import { documentFilePath } from "../../../services/venue-private-file";
 import { s3Client } from "../../../services/upload-config-sw";
 import { HttpConflictError } from "../../../errors/errors-type/htttp-conflict-error";
 import { randomUUID } from "crypto";
@@ -70,7 +71,7 @@ class UpdateDocumentController {
             });
             console.log("[UpdateDocument] Documento atualizado com sucesso");
 
-            return resp.json(documentById)
+            return resp.json({ ...documentById, data: documentFilePath(documentById.data) });
         } catch (error) {
             console.log("[UpdateDocument] Erro capturado:", error);
             // Chamar o handleErrors para formatar o erro

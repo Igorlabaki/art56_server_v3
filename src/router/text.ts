@@ -1,4 +1,7 @@
 import { Router } from "express";
+import { ensureAuthenticate } from "../middleware/ensureAuthenticate";
+import { requireResourceScope, requireVenueScope, venueBody } from "../middleware/venue-membership";
+import prisma from "../services/prisma-client";
 import { listTextFactory } from "../use-cases/text/list-text/factory-list-text";
 import { createTextFactory } from "../use-cases/text/create-text/factory-create-text";
 import { deleteTextFactory } from "../use-cases/text/delete-text/factory-delete-text";
@@ -8,9 +11,14 @@ import { updateTextOrganizationFactory } from "../use-cases/text-organization/up
 import { listTextOrganizationFactory } from "../use-cases/text-organization/list-text-organization/factory-list-text-organization";
 
 const textRoutes = Router();
+const editorRights = ["EDIT_VENUE_SITE"];
+
+async function recordVenue(id: string) {
+    return (await prisma.text.findUnique({ where: { id }, select: { venueId: true } }))?.venueId;
+}
 
 // Create
-textRoutes.post("/create", async (req, res) => {
+textRoutes.post("/create", ensureAuthenticate, requireVenueScope(venueBody, editorRights), async (req, res) => {
     const controller = createTextFactory();  
     await controller.handle(req, res);       
 })
@@ -33,13 +41,13 @@ textRoutes.get("/list-text-organization/:organizationId?/:area?", async (req, re
 })
 
 // Delete
-textRoutes.delete("/delete/:textId", async (req, res) => {
+textRoutes.delete("/delete/:textId", ensureAuthenticate, requireResourceScope((req) => req.params.textId, recordVenue, editorRights), async (req, res) => {
     const controller = deleteTextFactory();  
     await controller.handle(req, res);       
 })
 
 // Update
-textRoutes.put("/update", async (req, res) => {
+textRoutes.put("/update", ensureAuthenticate, requireResourceScope((req) => req.body.textId, recordVenue, editorRights, venueBody), async (req, res) => {
     const controller = updateTextFactory();  
     await controller.handle(req, res);       
 })

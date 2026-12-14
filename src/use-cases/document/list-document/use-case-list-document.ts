@@ -1,5 +1,6 @@
 import { DocumentRepositoryInterface } from "../../../repositories/interface/document-repository-interface";
 import { ListDocumentRequestQuerySchema } from "../../../zod/document/list-document-query-schema";
+import { documentFilePath } from "../../../services/venue-private-file";
 class ListDocumentsUseCase {
   constructor(private documentRepository: DocumentRepositoryInterface) { }
 
@@ -10,7 +11,7 @@ class ListDocumentsUseCase {
       success: true,
       message: `Lista de documentos com ${documentList?.length} items`,
       data: {
-        documentList: documentList
+        documentList: documentList?.map(documentFilePath)
       },
       count: documentList?.length,
       type: "List"

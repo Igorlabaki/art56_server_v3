@@ -87,7 +87,8 @@ model Organization {
   userOrganizations UserOrganization[]
   Clause            Clause[]
   Contract          Contract[]
-  attachments       Attachment[]
+  attachments        Attachment[]
+  permissionFunctions PermissionFunction[]
 
   @@map("organization")
 }
@@ -107,12 +108,27 @@ model UserOrganization {
   @@map("userOrganization")
 }
 
+model PermissionFunction {
+  id             String       @id @default(uuid())
+  organizationId String
+  name           String       @db.VarChar(80)
+  permissions    String       @db.LongText
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, name])
+  @@index([organizationId])
+  @@map("permissionFunction")
+}
+
 model UserVenuePermission {
   venueId            String
   role               String?
   userOrganizationId String
   id                 String           @id @default(uuid())
   permissions        String           @db.LongText
+  accessRevision     Int              @default(0)
   userOrganization   UserOrganization @relation(fields: [userOrganizationId], references: [id], onDelete: Cascade)
   venue              Venue            @relation(fields: [venueId], references: [id], onDelete: Cascade)
 
@@ -120,6 +136,21 @@ model UserVenuePermission {
   @@index([userOrganizationId])
   @@index([venueId])
   @@map("userVenuePermission")
+}
+
+model VenueAccessAudit {
+  id             String   @id @default(uuid())
+  venueId        String
+  organizationId String
+  actorUserId    String
+  targetUserId   String
+  action         String   @db.VarChar(16)
+  before         String?  @db.Text
+  after          String?  @db.Text
+  createdAt      DateTime @default(now())
+
+  @@index([venueId, createdAt])
+  @@map("venueAccessAudit")
 }
 
 model UserOrganizationPermission {
@@ -200,6 +231,7 @@ model Proposal {
 
   @@index([venueId])
   @@index([venueId, startDate])
+  @@index([venueId, createdAt, approved])
   @@index([rentalCategoryId])
   @@index([trafficSource])
   @@index([email, startDate])
@@ -672,6 +704,9 @@ model Venue {
   surfaceVisitors        PublicSurfaceVisitor[]
   partnerships           Partnership[]
   portalSessions         PortalSession[]
+  sellerSessions         SellerSession[]
+  sellerNotices          SellerNotice[]
+  sellerRecruitment      VenueSellerRecruitment?
   partnerSubmissions     PartnerSubmission[]
   referrals              Referral[]
   partnerCommissions     PartnerCommission[]
@@ -1316,7 +1351,11 @@ model Partnership {
   sellerPix        String?         @db.VarChar(77)
   sellerDocument   String?         @db.VarChar(14)
   sellerHolderName String?         @db.VarChar(120)
+  sellerGoogleId   String?         @db.VarChar(255)
+  sellerAccountId  String?
+  sellerAccount    SellerAccount?  @relation(fields: [sellerAccountId], references: [id], onDelete: Restrict)
   sellerManaged    Boolean         @default(false)
+  sellerActivatedAt DateTime?
   enabled       Boolean         @default(false)
   rateBps       Int?
   publicCode    String          @db.VarChar(64)
@@ -1330,12 +1369,252 @@ model Partnership {
   venue         Venue           @relation(fields: [venueId], references: [id], onDelete: Restrict)
   contact       Contact?        @relation(fields: [contactId], references: [id], onDelete: Restrict)
   sessions      PortalSession[]
+  sellerSessions SellerSession[]
+  sellerNotices  SellerNotice[]
   referrals     Referral[]
   audits        PartnerAudit[]
 
   @@unique([venueId, contactId])
+  @@unique([venueId, sellerGoogleId])
+  @@unique([venueId, sellerAccountId])
+  @@index([sellerAccountId, enabled, venueId])
+  @@index([sellerGoogleId])
+  @@index([sellerEmail, sellerManaged])
   @@index([venueId, enabled])
   @@map("partnership")
+}
+
+model SellerAccount {
+  id            String   @id @default(uuid())
+  googleSubject Bytes    @unique @db.VarBinary(255)
+  email         String   @db.VarChar(254)
+  displayName   String?  @db.VarChar(120)
+  suspendedAt   DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  partnerships  Partnership[]
+  sessions      SellerAccountSession[]
+  profile       SellerDiscoveryProfile?
+
+  @@map("seller_account")
+}
+
+model SellerAccountSession {
+  id              String   @id @default(uuid())
+  sellerAccountId String
+  digest          Bytes    @unique @db.Binary(32)
+  expiresAt       DateTime
+  revokedAt       DateTime?
+  createdAt       DateTime @default(now())
+  account         SellerAccount @relation(fields: [sellerAccountId], references: [id], onDelete: Restrict)
+
+  @@index([sellerAccountId, revokedAt])
+  @@index([expiresAt])
+  @@map("seller_account_session")
+}
+
+model SellerDiscoveryProfile {
+  sellerAccountId String   @id
+  discoverable    Boolean  @default(false)
+  shareMetrics    Boolean  @default(false)
+  city            String?  @db.VarChar(120)
+  state           String?  @db.Char(2)
+  eventTypes      String?  @db.VarChar(240)
+  version         Int      @default(0)
+  updatedAt       DateTime @updatedAt
+  account         SellerAccount @relation(fields: [sellerAccountId], references: [id], onDelete: Restrict)
+
+  @@index([discoverable, state, city, sellerAccountId])
+  @@map("seller_discovery_profile")
+}
+
+model VenueSellerRecruitment {
+  venueId              String   @id
+  acceptingApplications Boolean @default(false)
+  shareMetrics         Boolean  @default(false)
+  shareSellerMetrics   Boolean  @default(false)
+  eventTypes           String?  @db.VarChar(240)
+  rentalRange          String?  @db.VarChar(120)
+  version              Int      @default(0)
+  updatedAt            DateTime @updatedAt
+  venue                Venue @relation(fields: [venueId], references: [id], onDelete: Restrict)
+
+  @@index([acceptingApplications, venueId])
+  @@map("venue_seller_recruitment")
+}
+
+enum SellerApplicationActor {
+  SELLER
+  VENUE
+}
+
+enum SellerApplicationStatus {
+  PENDING_RESPONSE
+  COUNTERED
+  ACCEPTED
+  DECLINED
+  WITHDRAWN
+}
+
+model SellerApplication {
+  id                  String @id @default(uuid())
+  venueId             String
+  sellerAccountId     String
+  status              SellerApplicationStatus
+  initiatorKind       SellerApplicationActor
+  awaitingActorKind   SellerApplicationActor?
+  version             Int
+  currentRevision     Int
+  openKey             Bytes? @unique @db.Binary(32)
+  linkedPartnershipId String?
+  acceptedRevision    Int?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  closedAt            DateTime?
+  offers              SellerApplicationOffer[]
+
+  @@index([venueId, updatedAt, id])
+  @@index([sellerAccountId, updatedAt, id])
+  @@index([linkedPartnershipId])
+  @@map("seller_application")
+}
+
+model SellerApplicationOffer {
+  applicationId            String
+  revision                 Int
+  rateBps                  Int
+  basisPolicy              String @db.VarChar(32)
+  actorKind                SellerApplicationActor
+  actorId                  String
+  createdAt                DateTime @default(now())
+  reactivationPartnershipId String?
+  reactivationVersion      Int?
+  application              SellerApplication @relation(fields: [applicationId], references: [id], onDelete: Restrict)
+
+  @@id([applicationId, revision])
+  @@map("seller_application_offer")
+}
+
+model SellerApplicationEvent {
+  id             String @id @default(uuid())
+  applicationId  String
+  venueId        String
+  version        Int
+  kind           String @db.VarChar(32)
+  actorKind      SellerApplicationActor
+  actorId        String
+  offerRevision  Int
+  operationScope String @db.VarChar(191)
+  keyHash        Bytes @db.Binary(32)
+  requestHash    Bytes @db.Binary(32)
+  result         Json
+  createdAt      DateTime @default(now())
+
+  @@unique([applicationId, version])
+  @@unique([operationScope, keyHash])
+  @@index([venueId, createdAt, id])
+  @@map("seller_application_event")
+}
+
+model SellerApplicationNotice {
+  id              String @id @default(uuid())
+  eventId         String
+  applicationId   String
+  audience        SellerApplicationActor
+  venueId         String?
+  sellerAccountId String?
+  kind            String @db.VarChar(32)
+  sellerReadAt    DateTime?
+  createdAt       DateTime @default(now())
+  reads           SellerApplicationNoticeRead[]
+
+  @@unique([eventId, audience])
+  @@index([venueId, createdAt, id])
+  @@index([sellerAccountId, createdAt, id])
+  @@map("seller_application_notice")
+}
+
+model SellerApplicationNoticeRead {
+  noticeId String
+  userId   String
+  readAt   DateTime @default(now())
+  notice   SellerApplicationNotice @relation(fields: [noticeId], references: [id], onDelete: Restrict)
+
+  @@id([noticeId, userId])
+  @@index([userId, readAt])
+  @@map("seller_application_notice_read")
+}
+
+model SellerDiscoveryEvent {
+  actorKind SellerApplicationActor
+  profileId String
+  version   Int
+  actorId   String
+  published Boolean
+  createdAt DateTime @default(now())
+
+  @@id([actorKind, profileId, version])
+  @@map("seller_discovery_event")
+}
+
+model SellerMarketRate {
+  key       Bytes    @db.Binary(32)
+  bucket    DateTime
+  hits      Int
+
+  @@id([key, bucket])
+  @@index([bucket])
+  @@map("seller_market_rate")
+}
+
+enum SellerSessionKind {
+  PANEL
+  SELECTION
+}
+
+model SellerSession {
+  id            String            @id @default(uuid())
+  kind          SellerSessionKind
+  venueId       String?
+  partnershipId String?
+  digest        Bytes             @unique @db.Binary(32)
+  allowedIds    String?           @db.Text
+  googleSub     String?           @db.VarChar(255)
+  expiresAt     DateTime
+  revokedAt     DateTime?
+  createdAt     DateTime          @default(now())
+  venue         Venue?            @relation(fields: [venueId], references: [id], onDelete: Restrict)
+  partnership   Partnership?      @relation(fields: [partnershipId], references: [id], onDelete: Restrict)
+
+  @@index([venueId])
+  @@index([partnershipId])
+  @@index([expiresAt])
+  @@map("seller_session")
+}
+
+enum SellerNoticeKind {
+  REFERRAL
+  COMMISSION_DUE
+  COMMISSION_PAID
+  COMMISSION_REVIEW
+  ACCESS_DISABLED
+}
+
+model SellerNotice {
+  id            String           @id @default(uuid())
+  partnershipId String
+  venueId       String
+  kind          SellerNoticeKind
+  sourceKey     String           @db.VarChar(191)
+  createdAt     DateTime         @default(now())
+  readAt        DateTime?
+  partnership   Partnership      @relation(fields: [partnershipId], references: [id], onDelete: Restrict)
+  venue         Venue            @relation(fields: [venueId], references: [id], onDelete: Restrict)
+
+  @@unique([partnershipId, sourceKey])
+  @@index([venueId])
+  @@index([partnershipId, createdAt])
+  @@map("seller_notice")
 }
 
 model PortalSession {

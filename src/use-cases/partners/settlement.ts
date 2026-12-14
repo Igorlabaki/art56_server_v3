@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "crypto";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { localDateParts } from "../../functions/local-date";
 import { minimizePartnerAudit } from "../../functions/partner-permissions";
+import { recordSellerNotice } from "../sellers/seller-notice";
 
 type Store = Prisma.TransactionClient | PrismaClient;
 
@@ -237,6 +238,12 @@ export async function recordPartnerPayment(db: PrismaClient, input: PaymentInput
                 requestId: movement.id,
                 after: { movementId: movement.id, status: "PAID", version },
             });
+            await recordSellerNotice(tx, {
+                partnershipId: loaded.partnershipId,
+                venueId: input.venueId,
+                kind: "COMMISSION_PAID",
+                sourceKey: `payment:${movement.id}`,
+            });
             return { movementId: movement.id, status: "PAID" as const, version };
         });
     } catch (error) {
@@ -324,6 +331,12 @@ export async function recordPartnerCorrection(db: PrismaClient, input: Correctio
                 reason,
                 requestId: movement.id,
                 after: { movementId: movement.id, reversesId: payment.id, status: nextStatus, version },
+            });
+            await recordSellerNotice(tx, {
+                partnershipId: loaded.partnershipId,
+                venueId: input.venueId,
+                kind: nextStatus === "REVIEW" ? "COMMISSION_REVIEW" : "COMMISSION_DUE",
+                sourceKey: nextStatus === "REVIEW" ? `review:${loaded.id}:${version}` : `commission:${loaded.id}:due:${version}`,
             });
             return { movementId: movement.id, reversesId: payment.id, status: nextStatus, version };
         });

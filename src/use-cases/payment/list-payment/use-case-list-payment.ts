@@ -1,5 +1,6 @@
 import { ListPaymentRequestQuerySchema } from "../../../zod/payment/list-payment-query-schema";
 import { PaymentRepositoryInterface } from "../../../repositories/interface/payment-repository-interface";
+import { paymentFilePath } from "../../../services/venue-private-file";
 
 class ListPaymentsUseCase {
   constructor(private paymentRepository: PaymentRepositoryInterface) { }
@@ -11,7 +12,7 @@ class ListPaymentsUseCase {
       success: true,
       message: `Lista de pagamentos com ${paymentList?.length} items`,
       data: {
-        paymentList: paymentList
+        paymentList: paymentList?.map(paymentFilePath)
       },
       count: paymentList?.length,
       type: "List"

@@ -5,30 +5,14 @@ import { handleErrors } from "../errors/error-handler";
 import { AuthenticatedRequest } from "../types/authenticated-request";
 
 export function ensureAuthenticate(req: Request, resp: Response, next: NextFunction): void {
-    const authToken = req.headers.authorization;
-
-    if (!authToken) {
+    const userId = readOptionalUserId(req);
+    if (!userId) {
         const errorResponse = handleErrors(new HttpTokenError());
         resp.status(errorResponse.statusCode).json(errorResponse.body);
         return;
     }
-
-    const [, token] = authToken.split(" ");
-
-    try {
-        const decoded = verify(token, process.env.JWT_SECRET_KEY!) as JwtPayload;
-        if (!decoded || typeof decoded.id !== "string") {
-            const errorResponse = handleErrors(new HttpTokenError());
-            resp.status(errorResponse.statusCode).json(errorResponse.body);
-            return;
-        }
-        (req as AuthenticatedRequest).user = { id: decoded.id };
-        next();
-    } catch (error) {
-        const errorResponse = handleErrors(error);
-        resp.status(errorResponse.statusCode).json(errorResponse.body);
-        return;
-    }
+    (req as AuthenticatedRequest).user = { id: userId };
+    next();
 }
 
 export function readOptionalUserId(req: Request): string | null {
@@ -37,7 +21,7 @@ export function readOptionalUserId(req: Request): string | null {
         return null;
     }
 
-    const [, token] = authToken.split(" ");
+    const [, token] = /^Bearer ([^\s]+)$/i.exec(authToken) ?? [];
     if (!token) {
         return null;
     }

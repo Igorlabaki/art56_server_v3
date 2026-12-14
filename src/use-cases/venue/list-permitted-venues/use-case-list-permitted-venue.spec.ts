@@ -5,10 +5,10 @@ import { ListPermittedVenuesUseCase } from "./use-case-list-permitted-venue";
 const BRAND_FIELDS = ["logoUrl", "proposalPrimaryColor", "proposalSecondaryColor", "proposalTextColor"];
 
 function prismaCapturing(rows: Record<string, unknown>[]) {
-    const calls: Array<{ select: Record<string, unknown> }> = [];
+    const calls: Array<{ select: Record<string, unknown>; where: Record<string, unknown> }> = [];
     const prisma = {
         venue: {
-            findMany: async (args: { select: Record<string, unknown> }) => {
+            findMany: async (args: { select: Record<string, unknown>; where: Record<string, unknown> }) => {
                 calls.push(args);
                 return rows;
             },
@@ -27,6 +27,11 @@ describe("GET /venue/permittedVenueList com a marca do espaco", () => {
         for (const field of BRAND_FIELDS) {
             expect(calls[0].select[field]).toBe(true);
         }
+        expect(calls[0].select.slogan).toBe(true);
+        expect(calls[0].where).toMatchObject({
+            organizationId: "org-1",
+            userVenuePermissions: { some: { userOrganization: { userId: "user-1", organizationId: "org-1" } } },
+        });
     });
 
     it("a lista geral de espacos pede os mesmos campos de marca", async () => {
@@ -38,6 +43,7 @@ describe("GET /venue/permittedVenueList com a marca do espaco", () => {
         for (const field of BRAND_FIELDS) {
             expect(calls[0].select[field]).toBe(true);
         }
+        expect(calls[0].select.slogan).toBe(true);
     });
 
     it("devolve o logo e as cores na resposta, nulos quando o espaco nao configurou", async () => {
@@ -46,17 +52,21 @@ describe("GET /venue/permittedVenueList com a marca do espaco", () => {
                 id: "venue-1",
                 name: "AR756",
                 logoUrl: "https://cdn.example/ar756.webp",
+                slogan: "O OASIS URBANO",
                 proposalPrimaryColor: "#112233",
                 proposalSecondaryColor: "#445566",
                 proposalTextColor: "#f7f7f5",
+                links: [],
             },
             {
                 id: "venue-2",
                 name: "Guaeca House",
                 logoUrl: null,
+                slogan: null,
                 proposalPrimaryColor: null,
                 proposalSecondaryColor: null,
                 proposalTextColor: null,
+                links: [],
             },
         ]);
         const useCase = new ListPermittedVenuesUseCase(new PrismaVenueRepository(prisma as never));
@@ -65,12 +75,14 @@ describe("GET /venue/permittedVenueList com a marca do espaco", () => {
 
         expect(response.data.venueList?.[0]).toMatchObject({
             logoUrl: "https://cdn.example/ar756.webp",
+            slogan: "O OASIS URBANO",
             proposalPrimaryColor: "#112233",
             proposalSecondaryColor: "#445566",
             proposalTextColor: "#f7f7f5",
         });
         expect(response.data.venueList?.[1]).toMatchObject({
             logoUrl: null,
+            slogan: null,
             proposalPrimaryColor: null,
             proposalSecondaryColor: null,
             proposalTextColor: null,

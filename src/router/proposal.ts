@@ -1,5 +1,6 @@
 import { Router } from "express"
 import { ensureAuthenticate } from "../middleware/ensureAuthenticate";
+import { proposalVenue, requireResourceScope, requireVenueScope, venueQuery } from "../middleware/venue-membership";
 import { listProposalFactory } from "../use-cases/proposal/list-proposal/factory-list-proposal";
 import { deleteProposalByidFactory } from "../use-cases/proposal/delete-proposal/factory-delete-proposal";
 import { getProposalByidFactory } from "../use-cases/proposal/get-proposal-by-id/factory-get-proposal-by-id";
@@ -29,6 +30,9 @@ import {
 
 
 const proposalRoutes = Router()
+const readProposal = ["VIEW_PROPOSAL_INFO", "VIEW_VENUE_PROPOSALS", "VIEW_VENUE_EVENTS", "VIEW_VENUE_CALENDAR"];
+const editProposal = ["EDIT_PROPOSAL_INFO", "EDIT_VENUE_PROPOSALS"];
+const updateProposalScope = requireResourceScope((req) => req.body.proposalId, proposalVenue, editProposal, (req) => req.body.data?.venueId);
 
 proposalRoutes.get("/service-preparation/:proposalId", ensureAuthenticate, async (req, res) => {
     await getServicePreparation(req as AuthenticatedRequest, res);
@@ -199,6 +203,11 @@ proposalRoutes.get("/byId/:proposalId", async (req, res) => {
     await controller.handle(req, res);
 })
 
+proposalRoutes.get("/private/:proposalId", ensureAuthenticate,
+    requireResourceScope((req) => req.params.proposalId, proposalVenue, readProposal), async (req, res) => {
+        await getProposalByidFactory().handle(req, res, true);
+    });
+
 // Gravacao autenticada. A leitura abaixo fica publica de proposito.
 proposalRoutes.put("/indications/:proposalId", ensureAuthenticate, async (req, res) => {
     const controller = replaceProposalIndicationsFactory();
@@ -242,7 +251,7 @@ proposalRoutes.put("/presentation/:proposalId/services", async (req, res) => {
     await controller.update(req, res);
 });
 
-proposalRoutes.put("/updatePerPerson",ensureAuthenticate, async (req, res) => {
+proposalRoutes.put("/updatePerPerson", ensureAuthenticate, updateProposalScope, async (req, res) => {
     const controller = updateProposalPerPersonFactory();  // Cria o controlador
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
 }) 
@@ -252,17 +261,19 @@ proposalRoutes.put("/updatePersonalInfo", async (req, res) => {
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
 }) 
 
-proposalRoutes.put("/updatePerDay",ensureAuthenticate, async (req, res) => {
+proposalRoutes.put("/updatePerDay", ensureAuthenticate, updateProposalScope, async (req, res) => {
     const controller = updateProposalPerDayFactory();  // Cria o controlador
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
 }) 
 
-proposalRoutes.get("/list?:venueId?/:name?/:month?/:year?/:approved?",ensureAuthenticate, async (req, res) => {
+proposalRoutes.get("/list?:venueId?/:name?/:month?/:year?/:approved?", ensureAuthenticate,
+    requireVenueScope(venueQuery, ["VIEW_VENUE_PROPOSALS", "VIEW_VENUE_EVENTS", "VIEW_VENUE_INFO", "VIEW_VENUE_CALENDAR"]), async (req, res) => {
     const controller = listProposalFactory();  // Cria o controlador
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
 })
 
-proposalRoutes.delete("/delete/:proposalId",ensureAuthenticate, async (req, res) => {
+proposalRoutes.delete("/delete/:proposalId", ensureAuthenticate,
+    requireResourceScope((req) => req.params.proposalId, proposalVenue, editProposal), async (req, res) => {
     const controller = deleteProposalByidFactory();  // Cria o controlador
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
 })

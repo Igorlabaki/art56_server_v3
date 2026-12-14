@@ -1,4 +1,7 @@
 import { Router } from "express";
+import { ensureAuthenticate } from "../middleware/ensureAuthenticate";
+import { requireResourceScope, requireVenueScope, venueBody } from "../middleware/venue-membership";
+import prisma from "../services/prisma-client";
 import { createSeasonalFeeFactory } from "../use-cases/seasonal-fee/create-seasonal-fee/factory-create-seasonal-fee";
 import { listSeasonalFeeFactory } from "../use-cases/seasonal-fee/list-seasonal-fee/factory-list-seasonal-fee";
 import { deleteSeasonalFeeFactory } from "../use-cases/seasonal-fee/delete-seasonal-fee/factory-delete-seasonal-fee";
@@ -6,9 +9,14 @@ import { updateSeasonalFeeFactory } from "../use-cases/seasonal-fee/update-seaso
 
 
 const seasonalFeeRoutes = Router();
+const editorRights = ["EDIT_VENUE_PRICES"];
+
+async function recordVenue(id: string) {
+    return (await prisma.seasonalFee.findUnique({ where: { id }, select: { venueId: true } }))?.venueId;
+}
 
 // Create
-seasonalFeeRoutes.post("/create", async (req, res) => {
+seasonalFeeRoutes.post("/create", ensureAuthenticate, requireVenueScope(venueBody, editorRights), async (req, res) => {
     const controller = createSeasonalFeeFactory();  
     await controller.handle(req, res);       
 })
@@ -20,13 +28,13 @@ seasonalFeeRoutes.get("/list/:venueId?/:title?", async (req, res) => {
 })
 
 // Delete
-seasonalFeeRoutes.delete("/delete/:seasonalFeeId", async (req, res) => {
+seasonalFeeRoutes.delete("/delete/:seasonalFeeId", ensureAuthenticate, requireResourceScope((req) => req.params.seasonalFeeId, recordVenue, editorRights), async (req, res) => {
     const controller = deleteSeasonalFeeFactory();  
     await controller.handle(req, res);       
 })
 
 // Update
-seasonalFeeRoutes.put("/update", async (req, res) => {
+seasonalFeeRoutes.put("/update", ensureAuthenticate, requireResourceScope((req) => req.body.seasonalFeeId, recordVenue, editorRights, venueBody), async (req, res) => {
     const controller = updateSeasonalFeeFactory();  
     await controller.handle(req, res);       
 })

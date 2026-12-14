@@ -2,6 +2,7 @@
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error"
 import { PaymentRepositoryInterface } from "../../../repositories/interface/payment-repository-interface"
 import { ProposalRepositoryInterface } from "../../../repositories/interface/proposal-repository-interface"
+import { paymentFilePath } from "../../../services/venue-private-file";
 
 class DeletePaymentUseCase {
     constructor(private paymentRepository: PaymentRepositoryInterface, private proposalRepository: ProposalRepositoryInterface) { }
@@ -39,9 +40,7 @@ class DeletePaymentUseCase {
         const formatedResponse = {
             success: true,
             message: `Pagamento deletado com sucesso`,
-            data: {
-                ...deletedPayment
-            },
+            data: paymentFilePath(deletedPayment),
             count: 1,
             type: "Payment"
         }

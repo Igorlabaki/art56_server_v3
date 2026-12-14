@@ -144,7 +144,7 @@ function forbidden(): PortalError {
     return new PortalError("FORBIDDEN", PORTAL_FORBIDDEN, 403);
 }
 
-function opaqueRef(referralId: string): string {
+export function opaqueRef(referralId: string): string {
     return createHash("sha256").update(referralId, "utf8").digest("base64url").slice(0, 10);
 }
 
@@ -219,7 +219,7 @@ function summarize(orders: PortalOrder[]): PortalSummary {
     };
 }
 
-function toItem(order: PortalOrder): PortalItem {
+export function toPortalItem(order: PortalOrder): PortalItem {
     const item: PortalItem = {
         ref: opaqueRef(order.referralId),
         event: order.event,
@@ -277,7 +277,7 @@ function project(identity: PortalIdentity, orders: PortalOrder[], limit: number 
         publicCode: identity.publicCode,
         rateBps: identity.rateBps,
         summary,
-        items: page.map(toItem),
+        items: page.map(toPortalItem),
         nextCursor,
     };
 }
@@ -308,7 +308,8 @@ export async function openPortalSession(
     limiter: OriginLimiter = portalAttemptLimiter,
     now: Date = new Date(),
 ): Promise<PortalSessionIssued> {
-    if (!input.requireSeller && !partnerAccessEnabled()) throw denied();
+    if (input.requireSeller) throw denied();
+    if (!partnerAccessEnabled()) throw denied();
     const digest = partnerTokenDigest(input.secret || " ");
     if (!limiter.allow(`ip:${input.ip}`) || !limiter.allow(`digest:${digest.toString("hex")}`)) {
         throw new PortalError("RATE_LIMITED", "Muitas tentativas.", 429, 60);
@@ -353,6 +354,16 @@ export async function openFixedPortal(
     if (identity.sellerManaged) throw disabled();
     const orders = await store.listOrders(identity.partnershipId);
     return project(identity, orders, undefined, undefined, identity.hosts[0] ?? "");
+}
+
+export async function readManagedPortal(
+    store: PortalStore,
+    identity: PortalIdentity,
+    input: { limit?: number; cursor?: string } = {},
+): Promise<PortalProjection> {
+    if (!identity.enabled || identity.revoked || !identity.sellerManaged) throw denied();
+    const orders = await store.listOrders(identity.partnershipId);
+    return project(identity, orders, input.limit, input.cursor, identity.hosts[0] ?? "");
 }
 
 export async function readPortal(

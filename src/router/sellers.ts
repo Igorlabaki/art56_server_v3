@@ -4,8 +4,10 @@ import { z, ZodError } from "zod";
 import { parseSellerSettings, parseSellerUpdate, sellerAuditSnapshot, sellerListQuerySchema, sellerListSummary, sellerPageWhere, sellerSummaryWhere, serializeSellerCommercial, serializeSellerDetail } from "../zod/sellers";
 import { ensureAuthenticate } from "../middleware/ensureAuthenticate";
 import { sellerAccess } from "../middleware/partnerAccess";
-import { PartnerAccessError, assertPartnerRate, partnerPublicCode } from "../functions/partner-credential";
+import { PartnerAccessError, assertPartnerRate, assertSellerActivationEmail, partnerPublicCode } from "../functions/partner-credential";
+import { recordSellerNotice } from "../use-cases/sellers/seller-notice";
 import { PartnerLinkError, partnerCodeDigest } from "../functions/partner-link";
+import { firstSellerActivation } from "../use-cases/sellers/seller-activation";
 import { AuthenticatedRequest } from "../types/authenticated-request";
 import { readPartnerLedger, recordPartnerCorrection, recordPartnerPayment, SettlementError } from "../use-cases/partners/settlement";
 import { issuePartnerAccessSchema, ledgerQuerySchema, paymentBodySchema, readIfMatch, reversalBodySchema } from "../zod/partners";
@@ -187,11 +189,21 @@ sellerRoutes.post("/", sellerAccess("manage", { mutation: true }), async (req, r
         const input = parseSellerSettings(req.body);
         const venueId = req.params.venueId;
         assertPartnerRate(input.enabled, input.rateBps);
+        assertSellerActivationEmail(input.enabled, input.email);
         const publicCode = partnerPublicCode();
         const row = await prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT id FROM venue WHERE id = ${venueId} FOR UPDATE`;
             await assertSupplier(tx, venueId, input.partnerContactId);
+            if (input.email && await tx.partnership.findFirst({
+                where: { venueId, sellerAccountId: { not: null }, sellerEmail: input.email },
+                select: { id: true },
+            })) throw new PartnerAccessError("CONFLICT", "SELLER_ACCOUNT_LINKED", "Vendedor", "Já há uma ficha vinculada a este e-mail.");
             const created = await tx.partnership.create({
-                data: { venueId, ...payoutData(input), sellerManaged: true, publicCode, publicDigest: partnerCodeDigest(publicCode), version: 1 },
+                data: {
+                    venueId, ...payoutData(input), sellerManaged: true, publicCode,
+                    publicDigest: partnerCodeDigest(publicCode), version: 1,
+                    sellerActivatedAt: input.enabled ? new Date() : null,
+                },
                 select: sellerDetailSelect,
             });
             await tx.partnerAudit.create({
@@ -212,22 +224,52 @@ sellerRoutes.patch("/:sellerId", sellerAccess("manage", { mutation: true }), asy
         const id = req.params.sellerId;
         assertPartnerRate(input.enabled, input.rateBps);
         const row = await prisma.$transaction(async (tx) => {
-            const existing = await tx.partnership.findFirst({ where: { id, venueId }, select: sellerSelect });
+            await tx.$queryRaw`SELECT id FROM venue WHERE id = ${venueId} FOR UPDATE`;
+            const existing = await tx.partnership.findFirst({
+                where: { id, venueId },
+                select: { ...sellerSelect, sellerAccountId: true, sellerActivatedAt: true, sellerManaged: true },
+            });
             if (!existing) throw new PartnerAccessError("NOT_FOUND", "SELLER_NOT_FOUND", "Vendedor", "Vendedor indisponível.");
+            if (existing.sellerAccountId && (existing.rateBps !== input.rateBps || (!existing.enabled && input.enabled))) {
+                const agreement = await tx.sellerApplication.findFirst({
+                    where: { linkedPartnershipId: id, status: "ACCEPTED" }, select: { id: true },
+                });
+                if (agreement) throw new PartnerAccessError("CONFLICT", "SELLER_AGREEMENT", "Vendedor", "A taxa acordada e a reativação só podem ser alteradas por uma nova proposta.");
+            }
+            if (input.email && await tx.partnership.findFirst({
+                where: { venueId, id: { not: id }, sellerAccountId: { not: null }, sellerEmail: input.email },
+                select: { id: true },
+            })) throw new PartnerAccessError("CONFLICT", "SELLER_ACCOUNT_LINKED", "Vendedor", "Já há uma ficha vinculada a este e-mail.");
+            assertSellerActivationEmail(input.enabled && !existing.enabled, input.email);
             await assertSupplier(tx, venueId, input.partnerContactId);
             const disabled = existing.enabled && !input.enabled;
             const now = new Date();
+            let activatedAt: Date | null = existing.sellerActivatedAt;
+            if (input.enabled && !activatedAt) {
+                if (!existing.sellerManaged) activatedAt = now;
+                else if (!existing.enabled) activatedAt = await firstSellerActivation(tx, venueId, id, now);
+            }
             const result = await tx.partnership.updateMany({
                 where: { id, venueId, version: input.expectedVersion },
                 data: {
                     ...payoutData(input),
                     sellerManaged: true,
+                    sellerActivatedAt: activatedAt ?? undefined,
                     version: { increment: 1 },
                     ...(disabled ? { revokedAt: now, accessVersion: { increment: 1 }, secretHash: null } : {}),
                 },
             });
             if (result.count !== 1) throw new PartnerAccessError("CONFLICT", "STALE_VERSION", "Vendedor", "Atualize a ficha e tente de novo.");
-            if (disabled) await tx.portalSession.updateMany({ where: { venueId, partnershipId: id, revokedAt: null }, data: { revokedAt: now } });
+            if (disabled) {
+                await tx.portalSession.updateMany({ where: { venueId, partnershipId: id, revokedAt: null }, data: { revokedAt: now } });
+                await tx.sellerSession.updateMany({ where: { partnershipId: id, revokedAt: null }, data: { revokedAt: now } });
+                await recordSellerNotice(tx, {
+                    partnershipId: id,
+                    venueId,
+                    kind: "ACCESS_DISABLED",
+                    sourceKey: `access:${id}:${input.expectedVersion + 1}`,
+                });
+            }
             const updated = await tx.partnership.findUniqueOrThrow({ where: { id }, select: sellerDetailSelect });
             await tx.partnerAudit.create({
                 data: { venueId, partnershipId: id, actorId: actor(req), action: "UPDATE_SELLER",

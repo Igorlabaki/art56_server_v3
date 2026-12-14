@@ -37,6 +37,12 @@ export class PartnerAccessError extends Error {
     }
 }
 
+export function assertSellerActivationEmail(activating: boolean, email: string | null): void {
+    if (activating && !email) {
+        throw new PartnerAccessError("UNPROCESSABLE", "EMAIL_REQUIRED", "Vendedor", "Informe o e-mail para ativar o vendedor.");
+    }
+}
+
 export function assertPartnerRate(enabled: boolean, rateBps: number | null): void {
     if (enabled && rateBps === null) {
         throw new PartnerAccessError("UNPROCESSABLE", "RATE_REQUIRED", "Taxa invalida", "Ativar exige taxa definida.");

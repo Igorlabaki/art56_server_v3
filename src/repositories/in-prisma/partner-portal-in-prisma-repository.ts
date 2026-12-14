@@ -214,9 +214,9 @@ export class PrismaPortalStore implements PortalStore {
         });
     }
 
-    async listOrders(partnershipId: string): Promise<PortalOrder[]> {
+    async listOrders(partnershipId: string, referralId?: string): Promise<PortalOrder[]> {
         const rows = await this.prisma.referral.findMany({
-            where: { partnershipId },
+            where: { partnershipId, id: referralId },
             select: {
                 id: true,
                 rateBps: true,
@@ -256,6 +256,15 @@ export class PrismaPortalStore implements PortalStore {
         const csv = await loadVenuePermissionCsv(userId, venueId, this.prisma);
         const allowed = !!csv && sellerOperationAllowed(csv, "manage") && sellerOperationAllowed(csv, "ledger");
         return { identity: toIdentity(row, await this.expiryOf(row.id)), allowed };
+    }
+
+    async findSellerIdentity(partnershipId: string): Promise<PortalIdentity | null> {
+        const row = await this.prisma.partnership.findFirst({
+            where: { id: partnershipId, sellerManaged: true },
+            select: identitySelect,
+        });
+        if (!row) return null;
+        return toIdentity(row, await this.expiryOf(row.id));
     }
 
     private async expiryOf(partnershipId: string): Promise<string | null> {

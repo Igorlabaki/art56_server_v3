@@ -20,6 +20,7 @@ import { omitLegacyVenueLinkColumns, resolvedPublicVenueLinks, VenueLinkRow, Ven
 import { VenuePublicPresentationSource } from "../../functions/to-venue-presentation"
 import { VenueImagesForChoice } from "../interface/proposal-repository-interface"
 import { isVenueIdKey, venuePublicKeyWhere } from "../../functions/venue-public-key"
+import { EDIT_ORG_PERMISSIONS, MANAGE_VENUE_ACCESS, lockAccessOrganization, organizationRights } from "../../use-cases/venue-access/policy";
 
 const venueLinkRowSelect = {
   kind: true,
@@ -69,6 +70,7 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
     const standardEventDurationFormated = Number(standardEventDuration);
 
     return await this.prisma.$transaction(async (prisma) => {
+      await lockAccessOrganization(prisma, organizationId);
       // Criar a Venue
       const newVenue = await prisma.venue.create({
         data: {
@@ -98,7 +100,6 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
       const userOrganization = await prisma.userOrganization.findFirst({
         where: { userId, organizationId },
       });
-      console.log(userOrganization)
       if (userOrganization) {
         // Lista de permissões padrão
         const permissionsData = [
@@ -114,6 +115,9 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
         ];
 
         // Concatenando as permissões em uma única string
+        if ((await organizationRights(prisma, organizationId, userId)).has(EDIT_ORG_PERMISSIONS)) {
+          permissionsData.push(MANAGE_VENUE_ACCESS);
+        }
         const permissionsString = permissionsData.join(',');
    
         // Criar uma única permissão para o usuário admin, com todas as permissões concatenadas
@@ -124,6 +128,14 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
             permissions: permissionsString, // Agora armazenando todas as permissões em uma única string
           },
         });
+        if (permissionsData.includes(MANAGE_VENUE_ACCESS)) {
+          await prisma.venueAccessAudit.create({
+            data: {
+              venueId: newVenue.id, organizationId, actorUserId: userId, targetUserId: userId,
+              action: "grant", after: JSON.stringify(permissionsData),
+            },
+          });
+        }
       }
 
       return newVenue;
@@ -551,6 +563,7 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
         name: true,
         description: true,
         logoUrl: true,
+        slogan: true,
         proposalPrimaryColor: true,
         proposalSecondaryColor: true,
         proposalTextColor: true,
@@ -608,7 +621,7 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
         userVenuePermissions: {
           some: {
             userOrganization: {
-              userId: userId
+              userId: userId, organizationId
             }
           }
         }
@@ -618,6 +631,7 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
         name: true,
         description: true,
         logoUrl: true,
+        slogan: true,
         proposalPrimaryColor: true,
         proposalSecondaryColor: true,
         proposalTextColor: true,

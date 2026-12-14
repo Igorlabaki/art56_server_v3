@@ -8,6 +8,7 @@ import {
 } from "../../functions/partner-commission";
 import { partnerWritesEnabled } from "../../functions/partner-activation";
 import { minimizePartnerAudit } from "../../functions/partner-permissions";
+import { recordSellerNotice } from "../sellers/seller-notice";
 
 export const closingDateTypes: DateEventType[] = ["EVENT", "PRODUCTION", "BARTER", "OVERNIGHT"];
 
@@ -116,6 +117,12 @@ async function voidUnpaid(
                 after: minimizePartnerAudit({ cycle: active.cycle, status: "REVIEW", reason: "reabertura paga" }) as Prisma.InputJsonValue,
             },
         });
+        await recordSellerNotice(db, {
+            partnershipId: referral.partnershipId,
+            venueId,
+            kind: "COMMISSION_REVIEW",
+            sourceKey: `review:${active.id}:${active.version}`,
+        });
         return;
     }
     if (active.status !== "DUE" && active.status !== "ZERO") return;
@@ -193,6 +200,14 @@ async function openCycle(
                 }) as Prisma.InputJsonValue,
             },
         });
+        if (created.status === "DUE") {
+            await recordSellerNotice(db, {
+                partnershipId: referral.partnershipId,
+                venueId,
+                kind: "COMMISSION_DUE",
+                sourceKey: `commission:${created.id}:due`,
+            });
+        }
         return { cycle: created.cycle, status: created.status };
     } catch (error) {
         if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {

@@ -2,6 +2,8 @@ import { Request, Response } from "express"
 import { UpdateUserPasswordCase } from "./use-case-update-user-password"
 import { handleErrors } from "../../../errors/error-handler";
 import { UpdatePasswordRequestParams, updatePasswordSchema } from "../../../zod/auth/update-password-params-schema";
+import { AuthenticatedRequest } from "../../../types/authenticated-request";
+import { HttpForbiddenError } from "../../../errors/errors-type/http-forbidden-error";
 
 
 class UpdateUserPasswordController {
@@ -11,6 +13,9 @@ class UpdateUserPasswordController {
             const body: UpdatePasswordRequestParams = req.body
 
             const validatedData = updatePasswordSchema.parse(body);
+            if (validatedData.userId !== (req as AuthenticatedRequest).user?.id) {
+                throw new HttpForbiddenError("Você só pode alterar a própria senha.");
+            }
 
 
             const userByid = await this.updatePasswordUseCase.execute(validatedData)

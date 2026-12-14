@@ -2,16 +2,25 @@ import { Request, Response } from "express"
 import { handleErrors } from "../../../errors/error-handler";
 import { GetProposalByIdUseCase } from "./use-case-get-proposal-by-id";
 import { getByIdProposalSchema } from "../../../zod/proposal/get-by-id-proposal-params-schema";
+import { paymentFilePath } from "../../../services/venue-private-file";
 
 
 class GetProposalByIdController {
     constructor(private getProposalByIdUseCase: GetProposalByIdUseCase) { }
-    async handle(req: Request, resp: Response) {
+    async handle(req: Request, resp: Response, privateDetails = false) {
         try {
             const query = getByIdProposalSchema.parse(req.params);
             const proposalById = await this.getProposalByIdUseCase.execute(query);
         
-            return resp.status(200).json(proposalById);
+            if (privateDetails) {
+                return resp.status(200).json({
+                    ...proposalById, data: { ...proposalById.data, payments: proposalById.data.payments?.map(paymentFilePath) },
+                });
+            }
+            return resp.status(200).json({
+                ...proposalById,
+                data: { ...proposalById.data, histories: [], payments: [], personList: [] },
+            });
         } catch (error) {
             // Chamar o handleErrors para formatar o erro
             const errorResponse = handleErrors(error);

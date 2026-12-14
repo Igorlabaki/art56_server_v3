@@ -186,23 +186,21 @@ describe("portal do parceiro", () => {
         }, createOriginLimiter(20, 60_000), NOW);
     }
 
-    it("porta do vendedor independente exige segredo e sessão vigente, sem flag de casa", async () => {
+    it("o #k= do vendedor responde 401 e o segredo do parceiro continua abrindo sessão", async () => {
         const { store, limiter } = boot();
-        delete process.env.PARTNER_ACCESS_ENABLED;
         delete process.env.PARTNER_WRITES_ENABLED;
         delete process.env.SELLER_ENABLED_VENUES;
         const seller = store.rows[0];
         seller.sellerManaged = true;
         seller.contactId = null;
         seller.profileName = "Pessoa independente";
-        const input = { venueKey: "Casa", host: "casa.example", ip: "203.0.113.9", requireSeller: true };
+        const input = { venueKey: "Casa", host: "casa.example", ip: "203.0.113.9", requireSeller: true as const };
         await expect(openPortalSession(store, { ...input, secret: seller.publicCode }, limiter, NOW)).rejects.toMatchObject({ status: 401 });
-        const opened = await openPortalSession(store, { ...input, secret: "segredo-valido" }, limiter, NOW);
-        const projection = await readPortal(store, { session: opened.session, origin: "https://casa.example", requireSeller: true }, NOW);
-        expect(projection.profile.name).toBe("Pessoa independente");
-        expect(projection).not.toHaveProperty("contactId");
-        seller.accessVersion += 1;
-        await expect(readPortal(store, { session: opened.session, requireSeller: true }, NOW)).rejects.toMatchObject({ status: 401 });
+        await expect(openPortalSession(store, { ...input, secret: "segredo-valido" }, limiter, NOW)).rejects.toMatchObject({ status: 401 });
+        process.env.PARTNER_ACCESS_ENABLED = "true";
+        const partner = await openPortalSession(store, { ...input, secret: "segredo-valido", requireSeller: false }, limiter, NOW);
+        expect(partner.session).toEqual(expect.any(String));
+        expect(JSON.stringify(partner)).not.toContain("segredo-valido");
         seller.contactId = "contact-a";
         await expect(openFixedPortal(store, { venueKey: "Casa", contactId: "contact-a", ip: input.ip }, limiter)).rejects.toMatchObject({ status: 404 });
     });
@@ -422,7 +420,7 @@ describe("portal do parceiro", () => {
         expect(openRoute).not.toMatch(/secret|#k=|query\.k/);
     });
 
-    it("o dashboard publicado abre a sessão do vendedor e outro vercel.app continua recusado", async () => {
+    it("o #k= do vendedor responde 401 no dashboard publicado e em host alheio", async () => {
         const previous = process.env.NODE_ENV;
         process.env.NODE_ENV = "production";
         delete process.env.PARTNER_ACCESS_ENABLED;
@@ -433,23 +431,15 @@ describe("portal do parceiro", () => {
             seller.contactId = null;
             seller.profileName = "Marina";
             seller.hosts = ["casa.example", PORTAL_PLATFORM_HOST];
-            const opened = await openPortalSession(store, {
-                secret: "segredo-valido",
-                venueKey: "Casa",
-                host: "event-hub-dashboard.vercel.app",
-                origin: "https://event-hub-dashboard.vercel.app",
-                ip: "203.0.113.50",
-                requireSeller: true,
-            }, limiter, NOW);
-            const page = await readPortal(store, {
-                session: opened.session,
-                origin: "https://event-hub-dashboard.vercel.app/",
-                requireSeller: true,
-            }, NOW);
-            expect(page.profile.name).toBe("Marina");
-            expect(JSON.stringify(page)).not.toContain("segredo-valido");
-
             const refused = await Promise.all([
+                openPortalSession(store, {
+                    secret: "segredo-valido",
+                    venueKey: "Casa",
+                    host: "event-hub-dashboard.vercel.app",
+                    origin: "https://event-hub-dashboard.vercel.app",
+                    ip: "203.0.113.50",
+                    requireSeller: true,
+                }, limiter, NOW),
                 openPortalSession(store, {
                     secret: "segredo-valido",
                     venueKey: "Casa",
@@ -475,7 +465,7 @@ describe("portal do parceiro", () => {
                     requireSeller: true,
                 }, createOriginLimiter(20, 60_000), NOW),
             ].map((attempt) => attempt.catch((error) => error)));
-            expect(refused.map((error) => error.status)).toEqual([401, 401, 401]);
+            expect(refused.map((error) => error.status)).toEqual([401, 401, 401, 401]);
             expect(JSON.stringify(refused)).not.toContain("segredo-valido");
         } finally {
             if (previous === undefined) delete process.env.NODE_ENV;

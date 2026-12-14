@@ -11,6 +11,10 @@ import { updateImageOrganizationFactory } from "../use-cases/image-organization/
 import { listImageOrganizationFactory } from "../use-cases/image-organization/list-image-organization/factory-list-image-organization";
 import { getbytagImageOrganizationFactory } from "../use-cases/image-organization/get-by-tag-image-organization/factory-get-by-tag-image-organization";
 import { ensureAuthenticate } from "../middleware/ensureAuthenticate";
+import { requireResourceScope, requireVenueScope, venueBody } from "../middleware/venue-membership";
+import { accessActor, accessHandler, accessIdentifier } from "./venue-access";
+import { insufficientVenuePermission, organizationRights, venueAccessNotFound } from "../use-cases/venue-access/policy";
+import prisma from "../services/prisma-client";
 
 // Configuração do Multer (memória)
 const storage = multer.memoryStorage();
@@ -26,15 +30,32 @@ const s3Client = new S3Client({
 });
 
 const imageRoutes = Router();
+const editSite = ["EDIT_VENUE_SITE"];
+
+async function imageVenue(id: string) {
+  return (await prisma.image.findUnique({ where: { id }, select: { venueId: true } }))?.venueId;
+}
+
+const editOrganizationSite = accessHandler(async (req, _res, next) => {
+  const organizationId = accessIdentifier.parse(req.body.organizationId);
+  if (!(await organizationRights(prisma, organizationId, accessActor(req))).has("EDIT_ORG_SITE")) throw insufficientVenuePermission();
+  if (req.body.imageId) {
+    const image = await prisma.image.findUnique({
+      where: { id: accessIdentifier.parse(req.body.imageId) }, select: { organizationId: true },
+    });
+    if (!image || image.organizationId !== organizationId) throw venueAccessNotFound();
+  }
+  next();
+});
 
 // Create
-imageRoutes.post("/upload", ensureAuthenticate, upload.single("file"), (req, res) => {
+imageRoutes.post("/upload", ensureAuthenticate, upload.single("file"), requireVenueScope(venueBody, editSite), (req, res) => {
   const controller = createImageFactory();
   controller.handle(req, res);
 });
 
 // Create
-imageRoutes.post("/upload/image-organization", upload.single("file"), (req, res) => {
+imageRoutes.post("/upload/image-organization", ensureAuthenticate, upload.single("file"), editOrganizationSite, (req, res) => {
   const controller = createImageOrganizationFactory();
   controller.handle(req, res);
 });
@@ -52,7 +73,15 @@ imageRoutes.post("/upload/image-organization", upload.single("file"), (req, res)
   })
 
 // Delete
-imageRoutes.delete("/delete/:imageId", ensureAuthenticate, async (req, res) => {
+imageRoutes.delete("/delete/:imageId", ensureAuthenticate, accessHandler(async (req, res, next) => {
+    const imageId = accessIdentifier.parse(req.params.imageId);
+    const image = await prisma.image.findUnique({ where: { id: imageId }, select: { venueId: true, organizationId: true } });
+    if (!image) throw venueAccessNotFound();
+    if (image.venueId) return requireVenueScope(() => image.venueId, editSite)(req, res, next);
+    if (!image.organizationId
+      || !(await organizationRights(prisma, image.organizationId, accessActor(req))).has("EDIT_ORG_SITE")) throw insufficientVenuePermission();
+    next();
+}), async (req, res) => {
     const controller = deleteImageFactory();  // Cria o controlador
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
 })
@@ -67,12 +96,15 @@ imageRoutes.get("/getByTag/image-organization?:organizationId?/:tag?/:responsive
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
 })
 // update
-imageRoutes.put("/update", ensureAuthenticate, upload.single("file"), (req, res) => {
+imageRoutes.put("/update", ensureAuthenticate, upload.single("file"), (req, res, next) => {
+  if (req.body.imageId) return requireResourceScope((request) => request.body.imageId, imageVenue, editSite, venueBody)(req, res, next);
+  return requireVenueScope(venueBody, editSite)(req, res, next);
+}, (req, res) => {
   const controller = updateImageFactory();
   controller.handle(req, res);
 });
 
-imageRoutes.put("/organization/update", upload.single("file"), (req, res) => {
+imageRoutes.put("/organization/update", ensureAuthenticate, upload.single("file"), editOrganizationSite, (req, res) => {
   const controller = updateImageOrganizationFactory();
   controller.handle(req, res);
 });

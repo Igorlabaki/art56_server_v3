@@ -19,6 +19,7 @@ export type ItemListVenueResponse = {
   name: string;
   links?: ResolvedVenueLink[];
   logoUrl: string | null;
+  slogan: string | null;
   proposalPrimaryColor: string | null;
   proposalSecondaryColor: string | null;
   proposalTextColor: string | null;

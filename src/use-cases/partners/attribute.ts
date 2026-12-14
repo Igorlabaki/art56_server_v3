@@ -5,6 +5,7 @@ import { HttpConflictError } from "../../errors/errors-type/htttp-conflict-error
 import { partnerWritesEnabled } from "../../functions/partner-activation";
 import { PartnerLinkError, assertNoClientPii, partnerCodeDigest } from "../../functions/partner-link";
 import { CreateProposalInDbParams } from "../../repositories/interface/proposal-repository-interface";
+import { recordSellerNotice } from "../sellers/seller-notice";
 
 const replayed = new WeakSet<object>();
 const armed = new WeakSet<object>();
@@ -107,7 +108,7 @@ export async function saveSnapshot(
         ? await resolvePartnerSnapshot(db, venueId, origin.referralCode)
         : null;
     if (snapshot) {
-        await db.referral.create({
+        const referral = await db.referral.create({
             data: {
                 venueId,
                 partnershipId: snapshot.partnershipId,
@@ -117,6 +118,13 @@ export async function saveSnapshot(
                 partnerLabel: snapshot.partnerLabel,
                 attributedAt,
             },
+            select: { id: true },
+        });
+        await recordSellerNotice(db, {
+            partnershipId: snapshot.partnershipId,
+            venueId,
+            kind: "REFERRAL",
+            sourceKey: `referral:${referral.id}`,
         });
     }
     const response = { attributed: Boolean(snapshot) };

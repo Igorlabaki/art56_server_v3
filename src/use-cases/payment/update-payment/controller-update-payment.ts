@@ -7,6 +7,7 @@ import { UpdatePaymentUseCase } from "./use-case-update-payment";
 import { updatePaymentSchema } from "../../../zod/payment/update-payment-params-schema";
 import { UpdateDocumentUseCase } from "../../document/update-document/use-case-update-document";
 import { formatWallClockDateBr, parseDateOnlyWallClock } from "../../../functions/wall-clock-datetime";
+import { paymentFilePath } from "../../../services/venue-private-file";
 import { DocumentRepositoryInterface } from "../../../repositories/interface/document-repository-interface";
 import { PaymentRepositoryInterface } from "../../../repositories/interface/payment-repository-interface";
 import { HttpConflictError } from "../../../errors/errors-type/htttp-conflict-error";
@@ -24,7 +25,6 @@ class UpdatePaymentController {
             const param = updatePaymentSchema.parse(req.body);
 
             if (req.file) {
-                console.log("req.file", req.file);
                 // Busca o pagamento atual para pegar a URL da imagem antiga
                 const currentPayment = await this.paymentRepository.getById(param.paymentId);
 
@@ -92,11 +92,11 @@ class UpdatePaymentController {
                     }
                 }
 
-                return resp.json(response);
+                return resp.json({ ...response, data: paymentFilePath(response.data) });
             }
 
-            const paymentById = await this.updatePaymentUseCase.execute(param);
-            return resp.json(paymentById);
+            const paymentById = await this.updatePaymentUseCase.execute({ ...param, imageUrl: undefined });
+            return resp.json({ ...paymentById, data: paymentFilePath(paymentById.data) });
         } catch (error) {
             // Chamar o handleErrors para formatar o erro
             const errorResponse = handleErrors(error);

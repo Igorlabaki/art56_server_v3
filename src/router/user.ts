@@ -8,6 +8,9 @@ import { getByIdUserFactory } from "../use-cases/user/get-by-id/factory-get-by-i
 import { createNewUserFactory } from "../use-cases/user/create-new-user/factory-create-new-user-text";
 import { updateUserPasswordFactory } from "../use-cases/user/update-password/factory-update-user-password";
 import { getByEmailUserFactory } from "../use-cases/user/get-by-email/factory-get-by-email-user";
+import { accessActor, accessHandler } from "./venue-access";
+import { EDIT_ORG_PERMISSIONS, MANAGE_VENUE_ACCESS, insufficientVenuePermission, venuePermissions } from "../use-cases/venue-access/policy";
+import prisma from "../services/prisma-client";
 
 
 const userRoutes = Router()
@@ -18,14 +21,15 @@ const upload = multer({ storage });
 userRoutes.use(ensureAuthenticate)
 
 // Register
-userRoutes.put("/update", upload.single("file"), (req, res) => {
+userRoutes.put("/update", upload.single("file"), accessHandler(async (req, res) => {
+    if (req.body.userId !== accessActor(req)) throw insufficientVenuePermission();
     const controller = updateUserFactory();
-    controller.handle(req, res);
-});
+    await controller.handle(req, res);
+}));
 
-userRoutes.put("/updatePassword", (req, res) => {
+userRoutes.put("/updatePassword", async (req, res) => {
     const controller = updateUserPasswordFactory();
-    controller.handle(req, res);
+    await controller.handle(req, res);
 });
 
 // Register
@@ -47,10 +51,24 @@ userRoutes.get("/getByEmail?:email?", (req, res) => {
 });
 
 // Register
-userRoutes.delete("/delete/:userId", (req, res) => {
+userRoutes.delete("/delete/:userId", accessHandler(async (req, res) => {
+    const actor = accessActor(req);
+    if (req.params.userId !== actor) throw insufficientVenuePermission();
+    const memberships = await prisma.userOrganization.findMany({
+        where: { userId: actor },
+        select: {
+            userOrganizationPermission: { select: { permissions: true } },
+            userVenuePermissions: { select: { permissions: true } },
+        },
+    });
+    if (memberships.some(({ userOrganizationPermission, userVenuePermissions }) =>
+        venuePermissions(userOrganizationPermission?.permissions).has(EDIT_ORG_PERMISSIONS)
+        || userVenuePermissions.some(({ permissions }) => venuePermissions(permissions).has(MANAGE_VENUE_ACCESS)))) {
+        throw insufficientVenuePermission();
+    }
     const controller = deleteUserFactory();
-    controller.handle(req, res);
-});
+    await controller.handle(req, res);
+}));
 
 // Register
 userRoutes.get("/list?:organizationId?/:email?", (req, res) => {

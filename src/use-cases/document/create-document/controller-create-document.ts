@@ -9,6 +9,7 @@ import { createDocumentSchema } from "../../../zod/document/create-document-para
 import { DocumentRepositoryInterface } from "../../../repositories/interface/document-repository-interface";
 import { fromBuffer } from "pdf2pic";
 import { handleErrors } from "../../../errors/error-handler";
+import { documentFilePath } from "../../../services/venue-private-file";
 
 class CreateDocumentController {
     constructor(
@@ -81,7 +82,8 @@ class CreateDocumentController {
                 thumbnailUrl, // URL da miniatura
             });
 
-            return resp.status(201).json(response);
+            const data = response.data.id ? documentFilePath({ ...response.data, id: response.data.id }) : response.data;
+            return resp.status(201).json({ ...response, data });
         } catch (error) {
             const errorResponse = handleErrors(error);
             return resp.status(errorResponse.statusCode).json(errorResponse.body);
