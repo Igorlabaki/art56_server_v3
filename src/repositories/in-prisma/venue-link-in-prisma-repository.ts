@@ -17,6 +17,7 @@ export class PrismaVenueLinkRepository implements VenueLinkRepository {
                 id: true,
                 name: true,
                 logoUrl: true,
+                faviconUrl: true,
                 slogan: true,
                 proposalPrimaryColor: true,
                 proposalSecondaryColor: true,

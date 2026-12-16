@@ -6,6 +6,8 @@ import { ProposalReferralRead, ProposalRepositoryInterface } from "../../../repo
 export type ProposalReferralView = {
     referrer: ProposalReferralRead["referrer"];
     rateBps?: number;
+    rateOrigin?: string;
+    rateEstimated?: boolean;
 };
 
 export class ReadProposalReferralUseCase {
@@ -24,6 +26,7 @@ export class ReadProposalReferralUseCase {
         return {
             referrer: row.referrer,
             ...(input.includeRate && row.rateBps !== null ? { rateBps: row.rateBps } : {}),
+            ...(input.includeRate && row.rateOrigin ? { rateOrigin: row.rateOrigin, rateEstimated: row.rateEstimated } : {}),
         };
     }
 }

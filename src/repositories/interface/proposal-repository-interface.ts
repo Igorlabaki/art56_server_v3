@@ -73,6 +73,8 @@ export interface ProposalListRow {
 export interface ProposalReferralRead {
   referrer: ProposalReferrer | null;
   rateBps: number | null;
+  rateOrigin?: string;
+  rateEstimated?: boolean;
 }
 
 export interface ItemListProposalResponse extends ProposalListRow {

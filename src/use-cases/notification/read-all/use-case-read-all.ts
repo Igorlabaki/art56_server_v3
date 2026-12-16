@@ -11,7 +11,7 @@ class ReadAllNotificationsUseCase {
     private userVenuePermissionRepository: UserVenuePermissionRepositoryInterface,
   ) { }
 
-  async execute(params: { venueId: string; userId: string }) {
+  async execute(params: { venueId: string; userId: string; sellerCutoff?: Date }) {
     const venue = await this.venueRepository.getById({ venueId: params.venueId });
     if (!venue) {
       throw new HttpResourceNotFoundError("Locacao");
@@ -26,7 +26,10 @@ class ReadAllNotificationsUseCase {
       throw new HttpForbiddenError("Voce nao tem permissao neste espaco");
     }
 
-    const updated = await this.notificationRepository.markUnreadAsRead({ venueId: venue.id });
+    const updated = await this.notificationRepository.markUnreadAsRead({
+      venueId: venue.id,
+      ...(params.sellerCutoff ? { sellerRead: { userId: params.userId, cutoff: params.sellerCutoff } } : {}),
+    });
 
     return {
       success: true as const,

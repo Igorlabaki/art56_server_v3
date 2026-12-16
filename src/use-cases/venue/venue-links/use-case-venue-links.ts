@@ -116,6 +116,7 @@ function publicData(record: VenueLinkRecord, rows = rowsOf(record), shareHost: s
     return {
         name: record.name,
         logoUrl: record.logoUrl,
+        faviconUrl: record.faviconUrl,
         slogan: record.slogan,
         proposalPrimaryColor: record.proposalPrimaryColor,
         proposalSecondaryColor: record.proposalSecondaryColor,

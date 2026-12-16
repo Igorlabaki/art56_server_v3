@@ -7,6 +7,7 @@ import { GetVenueAnalysisByMonthDbSchema } from "../../zod/venue/get-venue-analy
 import { UpdatePersonalInfoProposalSchema } from "../../zod/proposal/update-personal-info-proposal-params-schema";
 import { sortImagePositionUpdates } from "../../functions/plan-visible-image-positions";
 import { ServiceQuoteLine } from "../../functions/quote-service-lines";
+import { resolveSellerIncentiveRate } from "../../use-cases/sellers/seller-incentives";
 import { MonthlyAverageProposal, yearsProposalWhere } from "../../functions/monthly-average-by-years";
 import { revenueEventWhere, revenueYears } from "../../functions/same-month-revenue-by-year";
 import { OCCUPANCY_GROUPS } from "../../functions/report-occupancy";
@@ -948,10 +949,18 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
       where: { id: proposalId, venueId },
       select: {
         id: true,
+        startDate: true,
+        endDate: true,
+        rentalCategoryId: true,
         referral: {
           select: {
             partnerLabel: true,
             rateBps: true,
+            sellerIncentives: true,
+            commissions: {
+              orderBy: { cycle: "desc" }, take: 1,
+              select: { rateBps: true, rateOrigin: true },
+            },
             partnership: { select: { id: true, contactId: true, venueId: true } },
           },
         },
@@ -960,10 +969,13 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
     if (!proposal) return null;
     const referral = proposal.referral;
     if (!referral || referral.partnership.venueId !== venueId) return { referrer: null, rateBps: null };
-    return {
-      referrer: { name: referral.partnerLabel, sellerId: referral.partnership.id, contactId: referral.partnership.contactId },
-      rateBps: referral.rateBps,
-    };
+    const referrer = { name: referral.partnerLabel, sellerId: referral.partnership.id, contactId: referral.partnership.contactId };
+    const commission = referral.commissions[0];
+    if (commission) return { referrer, rateBps: commission.rateBps, rateOrigin: commission.rateOrigin ?? undefined, rateEstimated: false };
+    if (!referral.sellerIncentives) return { referrer, rateBps: referral.rateBps };
+    const estimate = await resolveSellerIncentiveRate(this.prisma, { venueId, partnershipId: referral.partnership.id },
+      referral.rateBps, proposal.rentalCategoryId, proposal, new Date());
+    return { referrer, rateBps: estimate.rateBps, rateOrigin: estimate.rateOrigin, rateEstimated: true };
   }
 }
 

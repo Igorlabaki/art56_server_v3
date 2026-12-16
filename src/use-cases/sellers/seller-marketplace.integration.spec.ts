@@ -7,7 +7,10 @@ import { sellerAccountRoutes } from "../../router/seller-marketplace";
 import { sellerAuthRoutes } from "../../router/seller-auth";
 import { PrismaSellerAuthStore } from "../../repositories/in-prisma/seller-auth-in-prisma-repository";
 import { PrismaSellerNoticeStore } from "../../repositories/in-prisma/seller-notice-in-prisma-repository";
+import { PrismaNotificationRepository } from "../../repositories/in-prisma/notification-in-prisma-repository";
+import { VenueNotificationFeed } from "../../repositories/in-prisma/venue-notification-feed";
 import { partnerTokenDigest } from "../../functions/partner-credential";
+import { opaqueRef } from "../partners/portal";
 import { accountPartnership, loginSellerAccount, sellerAccountForSession } from "./seller-account";
 import { createSellerApplication, listApplicationNotices, replySellerApplication, sellerApplicationDetail } from "./seller-applications";
 import { discoverSellers, discoverVenues, sellerDiscoveryDetail, updateSellerPublication, updateVenuePublication, venueDiscoveryDetail } from "./seller-discovery";
@@ -42,6 +45,54 @@ describe.skipIf(!url)("marketplace em banco descartável", () => {
         await updateVenuePublication(db, venue.id, house.id, { expectedVersion: 0, acceptingApplications: true, shareMetrics: true, shareSellerMetrics: true, eventTypes: "Casamento", rentalRange: "R$ 2 mil a R$ 3 mil" });
         return { login, venue, seller, house, identity };
     }
+
+    it("projeta a proposta recebida no feed com paginação e leitura por operador", async () => {
+        const { venue, seller, house, identity } = await fixture("notification-feed");
+        const outside = await fixture("notification-outside");
+        const feed = new VenueNotificationFeed(db);
+        const repository = new PrismaNotificationRepository(db);
+        const offer = { venueId: venue.id, sellerAccountId: seller.id, rateBps: 800 };
+        const application = await createSellerApplication(db, seller, offer, "notification-feed-first");
+        expect(await createSellerApplication(db, seller, offer, "notification-feed-first")).toEqual(application);
+        const foreign = await createSellerApplication(db, outside.seller, {
+            venueId: outside.venue.id, sellerAccountId: outside.seller.id, rateBps: 800,
+        }, "notification-outside-first");
+        const notice = await db.sellerApplicationNotice.findFirstOrThrow({
+            where: { applicationId: application.applicationId, audience: "VENUE" },
+        });
+        const foreignNotice = await db.sellerApplicationNotice.findFirstOrThrow({
+            where: { applicationId: foreign.applicationId, audience: "VENUE" },
+        });
+        await db.notification.createMany({
+            data: Array.from({ length: 11 }, (_, index) => ({
+                id: `test-${notice.id}-${String(index).padStart(2, "0")}`, venueId: venue.id,
+                content: "Visita comercial", type: "VISIT", createdAt: notice.createdAt,
+            })),
+        });
+        const params = { venueId: venue.id, userId: house.id, skip: 0, take: 10, now: new Date(), summary: true };
+        const first = await feed.list(params);
+        const second = await feed.list({ ...params, skip: 10 });
+        expect(first.items).toHaveLength(10);
+        expect(second.items).toHaveLength(2);
+        expect(new Set([...first.items, ...second.items].map(({ id }) => id)).size).toBe(12);
+        expect(first).toMatchObject({ total: 12, counts: { unread: 12, last1Day: 12 } });
+        const commercial = await feed.list({ ...params, type: "SELLER_APPLICATION", q: identity.name, isRead: false });
+        expect(commercial.items).toMatchObject([{ id: notice.id, type: "SELLER_APPLICATION", applicationId: application.applicationId, isRead: false }]);
+        expect(await feed.markSellerNoticeRead(venue.id, house.id, foreignNotice.id)).toBe(false);
+        expect(await feed.markSellerNoticeRead(venue.id, house.id, notice.id)).toBe(true);
+        expect(await feed.markSellerNoticeRead(venue.id, house.id, notice.id)).toBe(true);
+        const secondOperator = { ...params, userId: "notification-feed-other-user", type: "SELLER_APPLICATION" as const };
+        expect((await feed.list({ ...params, type: "SELLER_APPLICATION", isRead: false })).total).toBe(0);
+        expect((await feed.list(secondOperator)).counts?.unread).toBe(1);
+        expect(await repository.markUnreadAsRead({
+            venueId: venue.id, sellerRead: { userId: secondOperator.userId, cutoff: new Date(notice.createdAt.getTime() - 1) },
+        })).toBe(11);
+        expect((await feed.list(secondOperator)).counts?.unread).toBe(1);
+        const current = { venueId: venue.id, sellerRead: { userId: secondOperator.userId, cutoff: new Date() } };
+        expect(await repository.markUnreadAsRead(current)).toBe(1);
+        expect(await repository.markUnreadAsRead(current)).toBe(0);
+        expect((await feed.list(secondOperator)).counts?.unread).toBe(0);
+    });
 
     it.each([
         ["SELLER", false], ["SELLER", true], ["VENUE", false], ["VENUE", true],
@@ -163,7 +214,17 @@ describe.skipIf(!url)("marketplace em banco descartável", () => {
                 expect(event).toMatchObject({ data: { confirmed: 1, guestCount: 20 } });
                 expect(JSON.stringify(event)).not.toContain("Cliente privado");
                 const november = await (await read("year=2026&month=11&tab=comissoes")).json();
-                expect(november).toMatchObject({ data: { generatedCents: "1500", netReceivedCents: "1500", currentPendingCents: "0" } });
+                expect(november).toMatchObject({ data: { generatedCents: "1500", netReceivedCents: "1500", currentPendingCents: "0", categoryOptions: [{ key: "NONE" }] } });
+                expect(JSON.stringify(november)).not.toContain("Cliente privado");
+                expect(november.data.statement.items.every((item: { reference: string; eventLabel: string; publicRef: string }) =>
+                    item.reference === chosen.id && item.eventLabel === "EVENT" && item.publicRef === opaqueRef(chosen.id))).toBe(true);
+                const hidden = await (await read("year=2026&month=11&tab=comissoes&q=cliente&status=PAID")).json();
+                expect(hidden.data).toMatchObject({ generatedCents: "1500", netReceivedCents: "1500", categoryOptions: [{ key: "NONE" }] });
+                expect(hidden.data.statement.items).toEqual([]);
+                const visible = await (await read("year=2026&month=11&tab=comissoes&q=event&category=NONE&status=REVIEW")).json();
+                expect(visible.data.statement.items.length).toBeGreaterThan(0);
+                expect((await read(`year=2026&month=11&tab=comissoes&cursor=${"ab".repeat(32)}`)).status).toBe(400);
+                expect((await read(`year=2026&month=11&tab=comissoes&q=${"a".repeat(101)}`)).status).toBe(400);
                 const january = await (await read("year=2027&month=01&tab=comissoes")).json();
                 expect(january).toMatchObject({ data: { generatedCents: "0", netReceivedCents: "-1500" } });
                 expect(await (await read("year=2026&month=12")).json()).toHaveProperty("requests");

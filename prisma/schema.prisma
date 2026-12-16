@@ -830,6 +830,7 @@ model VenueRentalCategory {
   version         Int           @default(1)
   initialKey      String?       @unique
   archivedAt      DateTime?
+  publicEnabled   Boolean       @default(false)
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
   venue           Venue         @relation(fields: [venueId], references: [id], onDelete: Cascade)
@@ -1598,6 +1599,7 @@ enum SellerNoticeKind {
   COMMISSION_PAID
   COMMISSION_REVIEW
   ACCESS_DISABLED
+  INCENTIVE_OFFER
 }
 
 model SellerNotice {
@@ -1658,6 +1660,7 @@ model Referral {
   proposalId    String              @unique
   rateBps       Int
   rateVersion   Int
+  sellerIncentives Boolean          @default(false)
   partnerLabel  String              @db.VarChar(120)
   attributedAt  DateTime
   createdAt     DateTime            @default(now())
@@ -1678,6 +1681,10 @@ model PartnerCommission {
   cycle      Int
   basisCents BigInt
   rateBps    Int
+  rateOrigin String?          @db.VarChar(16)
+  rentalCategoryId String?
+  incentiveVersionId String?
+  incentiveAcceptanceId String?
   dueCents   BigInt
   status     CommissionStatus
   version    Int              @default(0)
@@ -1693,6 +1700,49 @@ model PartnerCommission {
   @@unique([referralId, cycle])
   @@index([venueId, status, closedAt])
   @@map("partner_commission")
+}
+
+model SellerCategoryRate {
+  partnershipId String
+  rentalCategoryId String
+  rateBps Int
+
+  @@id([partnershipId, rentalCategoryId])
+  @@map("seller_category_rate")
+}
+
+model SellerIncentiveVersion {
+  id String @id @default(uuid())
+  offerId String
+  revision Int
+  venueId String
+  rentalCategoryId String
+  partnershipId String?
+  name String @db.VarChar(120)
+  rateBps Int
+  eventFrom String? @db.Char(10)
+  eventThrough String? @db.Char(10)
+  weekdays String @db.VarChar(13)
+  confirmThrough String? @db.Char(10)
+  publishedAt DateTime
+  retiredAt DateTime?
+  acceptances SellerIncentiveAcceptance[]
+
+  @@unique([offerId, revision])
+  @@index([venueId, retiredAt])
+  @@map("seller_incentive_version")
+}
+
+model SellerIncentiveAcceptance {
+  id String @id @default(uuid())
+  partnershipId String
+  versionId String
+  acceptedAt DateTime
+  version SellerIncentiveVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+
+  @@unique([partnershipId, versionId])
+  @@index([versionId])
+  @@map("seller_incentive_acceptance")
 }
 
 model PartnerMovement {

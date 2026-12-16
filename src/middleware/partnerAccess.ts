@@ -42,6 +42,10 @@ export async function loadVenuePermissionCsv(
     return row?.permissions ?? null;
 }
 
+export async function canReadVenueSellerNotices(userId: string, venueId: string): Promise<boolean> {
+    return sellerOperationAllowed(await loadVenuePermissionCsv(userId, venueId) ?? "", "read");
+}
+
 export async function partnerOriginAccess(
     userId: string | undefined,
     venueId: string,

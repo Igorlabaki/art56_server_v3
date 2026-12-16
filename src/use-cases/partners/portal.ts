@@ -14,7 +14,7 @@ export const PORTAL_FORBIDDEN = "Acesso negado.";
 export const PORTAL_DISABLED = "Acesso desativado.";
 export const PORTAL_PLATFORM_HOST = "event-hub-dashboard.vercel.app";
 
-const ITEM_KEYS = ["ref", "event", "date", "closed", "rateBps", "basis", "amount", "status"] as const;
+const ITEM_KEYS = ["ref", "event", "date", "closed", "rateBps", "basis", "amount", "status", "rateOrigin"] as const;
 const SUMMARY_KEYS = ["requests", "closed", "generated", "void", "paid", "pending", "review"] as const;
 
 export const portalAttemptLimiter = createOriginLimiter(8, 60_000);
@@ -63,6 +63,7 @@ export type PortalOrder = {
     date: string;
     closed: boolean;
     rateBps: number;
+    rateOrigin?: string;
     basisCents: bigint;
     dueCents: bigint;
     status: PortalOrderStatus;
@@ -102,6 +103,7 @@ export type PortalItem = {
     date: string;
     closed: boolean;
     rateBps: number;
+    rateOrigin?: string;
     basis: string;
     amount: string;
     status: PortalOrderStatus;
@@ -226,12 +228,13 @@ export function toPortalItem(order: PortalOrder): PortalItem {
         date: order.date,
         closed: order.closed,
         rateBps: order.rateBps,
+        ...(order.rateOrigin && { rateOrigin: order.rateOrigin }),
         basis: order.basisCents.toString(),
         amount: order.dueCents.toString(),
         status: order.status,
     };
     const keys = Object.keys(item);
-    if (keys.length !== ITEM_KEYS.length || keys.some((key) => !ITEM_KEYS.includes(key as typeof ITEM_KEYS[number]))) {
+    if (keys.some((key) => !ITEM_KEYS.includes(key as typeof ITEM_KEYS[number]))) {
         throw denied();
     }
     return item;

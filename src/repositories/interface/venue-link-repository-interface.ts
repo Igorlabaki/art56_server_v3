@@ -4,6 +4,7 @@ export type VenueLinkRecord = {
     id: string;
     name: string;
     logoUrl: string | null;
+    faviconUrl: string | null;
     slogan: string | null;
     proposalPrimaryColor: string | null;
     proposalSecondaryColor: string | null;

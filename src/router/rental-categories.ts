@@ -10,6 +10,7 @@ import { ProposalQuoteAuthorizer } from "../use-cases/proposal/proposal-quote-au
 import {
     addRentalCategory, createRentalCategory, editRentalCategory, listRentalCategories,
     patchRentalCategory, rentalChoices, rentalPublicSetting, setPublicRentalCategories,
+    visiblePublicChoices,
 } from "../use-cases/venue/rental-categories";
 
 const venueRepository = new PrismaVenueRepository(prisma);
@@ -33,8 +34,8 @@ function respond(handler: (req: Request) => Promise<unknown>, status = 200) {
 
 rentalCategoryRoutes.get("/:venueId/rental-categories/public", respond(async ({ params }) => {
     const venue = await prisma.venue.findUnique({ where: { id: params.venueId } });
-    if (!venue?.rentalCategoriesPublicEnabled) return [];
-    return (await rentalChoices(venue)).map(({ usesCurrentPricing, ...category }) => category);
+    if (!venue) return [];
+    return visiblePublicChoices(await rentalChoices(venue));
 }));
 
 rentalCategoryRoutes.get("/:venueId/rental-categories/choices", ensureAuthenticate, respond(async (req) => {

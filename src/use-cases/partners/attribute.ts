@@ -21,6 +21,7 @@ export interface PartnerSnapshot {
     rateBps: number;
     rateVersion: number;
     partnerLabel: string;
+    sellerIncentives?: true;
 }
 
 type AttributionDb = PrismaClient | Prisma.TransactionClient;
@@ -117,6 +118,7 @@ export async function saveSnapshot(
                 rateVersion: snapshot.rateVersion,
                 partnerLabel: snapshot.partnerLabel,
                 attributedAt,
+                ...(snapshot.sellerIncentives && { sellerIncentives: true }),
             },
             select: { id: true },
         });
@@ -168,6 +170,7 @@ export async function resolvePartnerSnapshot(
         rateBps: row.rateBps,
         rateVersion: row.version,
         partnerLabel,
+        ...(row.sellerManaged && { sellerIncentives: true }),
     };
 }
 

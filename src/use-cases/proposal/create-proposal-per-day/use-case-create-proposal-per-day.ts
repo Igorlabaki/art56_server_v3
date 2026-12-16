@@ -26,7 +26,7 @@ import { SeasonalFee, Venue } from "@prisma/client";
 import { GoalRepositoryInterface } from "../../../repositories/interface/goal-repository-interface";
 import { UserVenuePermissionRepositoryInterface } from "../../../repositories/interface/user-venue-permission-repository-interface";
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
-import { authorizeRentalCreation, negotiatedRental, quoteRental, rentalNights, rentalWrite, resolveRental } from "../rental-pricing";
+import { authorizeRentalCreation, negotiatedRental, quoteRental, rejectUnpublishedAnonymousRental, rentalNights, rentalWrite, resolveRental } from "../rental-pricing";
 import { armAttributionReplay, lockReferralOrigin, prepareAttribution } from "../../partners/attribute";
 
 
@@ -72,6 +72,7 @@ class CreateProposalPerDayUseCase {
         const { startDate } = transformDate({ date: startDay, endHour: checkIn, startHour: checkIn, divisor: "/" });
         const { endDate } = transformDate({ date: endDay, endHour: checkOut, startHour: checkOut, divisor: "/" });
         const rental = await resolveRental(venue, params.type, { startDate, endDate, nights: rentalNights(startDate, endDate) }, rentalCategoryId, true);
+        rejectUnpublishedAnonymousRental(authUserId, rentalCategoryId, rental?.category);
         await authorizeRentalCreation(venue, rentalCategoryId, Number(totalAmountInput ?? 0), authUserId, this.courtesyAuthorizer, Boolean(rental && !rentalCategoryId));
         const quantity = { guestNumber: Number(guestNumber) };
         const rest = { ...fields, ...rentalWrite(rental, quantity), eventCategory: resolveEventCategory(params.type, eventCategory) };

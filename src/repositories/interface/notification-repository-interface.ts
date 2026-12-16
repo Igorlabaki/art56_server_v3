@@ -8,9 +8,21 @@ export interface NotificationListDbQuery {
   q?: string;
   type?: NotificationType;
   isRead?: boolean;
+  sellerId?: string;
   skip?: number;
   take?: number;
   now?: Date;
+}
+
+export interface NotificationProposalReferrer {
+  proposalId: string;
+  partnerLabel: string;
+  partnershipId: string;
+}
+
+export interface NotificationSellerOption {
+  sellerId: string;
+  name: string;
 }
 
 type NotificationPeriodCounts<T> = {
@@ -52,8 +64,10 @@ export interface NotificationRepositoryInterface {
     proposals: NotificationProposalDate[];
     events: NotificationAgendaEvent[];
   }>
+  proposalReferrers: (venueId: string, proposalIds: string[]) => Promise<NotificationProposalReferrer[]>
+  referralSellers: (venueId: string) => Promise<NotificationSellerOption[]>
   summarize: (params: NotificationListDbQuery) => Promise<NotificationListSummaryCounts>
-  markUnreadAsRead: (params: { venueId: string; proposalId?: string }) => Promise<number>
+  markUnreadAsRead: (params: { venueId: string; proposalId?: string; sellerRead?: { userId: string; cutoff: Date } }) => Promise<number>
   delete: (params: DeleteNotificationRequestParamSchema) => Promise<Notification | null>
   getById: (params: GetByidNotificationRequestParamSchema) => Promise<Notification | null>
 }

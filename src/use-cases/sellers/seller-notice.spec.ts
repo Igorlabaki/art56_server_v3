@@ -6,6 +6,8 @@ import {
     listSellerNotices,
     markSellerNoticesRead,
     recordSellerNotice,
+    sellerNoticePhrase,
+    sellerNoticeQuery,
     SellerNoticeKind,
     SellerNoticeRow,
 } from "./seller-notice";
@@ -110,5 +112,19 @@ describe("avisos do vendedor", () => {
         expect(() => assertSellerActivationEmail(true, null)).toThrow(/e-mail/);
         expect(() => assertSellerActivationEmail(false, null)).not.toThrow();
         expect(() => assertSellerActivationEmail(true, "marina@gmail.com")).not.toThrow();
+    });
+
+    it("a oferta nova entra em Todos, fica fora de Comissão e a frase não traz taxa", () => {
+        const row: SellerNoticeRow = {
+            id: "i", partnershipId: "seller-1", venueId: "venue-1", kind: "INCENTIVE_OFFER",
+            sourceKey: "incentive:version-1", createdAt: "2026-12-15T15:00:00.000Z", readAt: null,
+        };
+        const phrase = sellerNoticePhrase("INCENTIVE_OFFER");
+        expect(phrase).toBe("Nova oferta de comissão");
+        expect(phrase).not.toMatch(/\d|%/);
+        expect(sellerNoticeQuery.parse({ type: "incentive" }).type).toBe("incentive");
+        expect(listSellerNotices([row], { partnershipId: "seller-1", type: "all" }).items.map((item) => item.text)).toEqual([phrase]);
+        expect(listSellerNotices([row], { partnershipId: "seller-1", type: "incentive" }).items).toHaveLength(1);
+        expect(listSellerNotices([row], { partnershipId: "seller-1", type: "commission" }).items).toEqual([]);
     });
 });

@@ -14,11 +14,16 @@ const membershipView = {
 const rowInclude = { userOrganization: { select: membershipView } } satisfies Prisma.UserVenuePermissionInclude;
 type Row = Prisma.UserVenuePermissionGetPayload<{ include: typeof rowInclude }>;
 type Page = { cursor?: string; search?: string; limit: number };
-type Change = { action: "grant" | "edit"; permissions: string[]; role?: string } | { action: "revoke" };
+type Change = { action: "grant" | "edit"; permissions: string[]; role?: string | null } | { action: "revoke" };
 type AccessMode = "venue" | "organization";
 
 const conflict = (message: string, code = "VENUE_ACCESS_CONFLICT") => new VenueAccessError(409, code, message);
 const revision = (row: Row) => `"${row.id}:${row.accessRevision}"`;
+
+function roleLabel(role: string | null | undefined): string | undefined {
+    const label = role?.trim();
+    return label ? label : undefined;
+}
 
 function protectedTarget(actor: string, row: Row): boolean {
     return row.userOrganization.userId === actor
@@ -168,9 +173,10 @@ export async function changeVenueAccessInTransaction(tx: Prisma.TransactionClien
         && venuePermissions(target.userOrganizationPermission?.permissions).has(EDIT_ORG_PERMISSIONS)) {
         throw insufficientVenuePermission();
     }
+    const label = change.action === "revoke" ? undefined : roleLabel(change.role);
     const unchanged = current && change.action === "edit" && before.length === after.length
         && before.every((permission) => after.includes(permission))
-        && (change.role === undefined || change.role === current.role);
+        && (label === undefined || label === current.role);
     if (unchanged) return { row: current, user: present(current, actor) };
 
     let saved: Row;
@@ -178,7 +184,7 @@ export async function changeVenueAccessInTransaction(tx: Prisma.TransactionClien
         case "grant":
             saved = await tx.userVenuePermission.create({
                 data: {
-                    venue: { connect: { id: venueId } }, role: change.role, permissions: after.join(","),
+                    venue: { connect: { id: venueId } }, role: label, permissions: after.join(","),
                     userOrganization: { connect: { userId_organizationId: { userId: target.userId, organizationId } } },
                 },
                 include: rowInclude,
@@ -187,7 +193,7 @@ export async function changeVenueAccessInTransaction(tx: Prisma.TransactionClien
         case "edit":
             saved = await tx.userVenuePermission.update({
                 where: { id: current!.id },
-                data: { permissions: after.join(","), role: change.role, accessRevision: { increment: 1 } },
+                data: { permissions: after.join(","), role: label, accessRevision: { increment: 1 } },
                 include: rowInclude,
             });
             break;

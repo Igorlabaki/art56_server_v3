@@ -49,6 +49,7 @@ export const patchRentalCategory = categoryFields.partial().extend({
     version: z.number().int().positive(),
     rules: z.array(ruleSchema).max(100).optional(),
     archive: z.literal(true).optional(),
+    publicEnabled: z.boolean().optional(),
 });
 export const rentalPublicSetting = z.object({ enabled: z.boolean() });
 type Rule = z.infer<typeof ruleSchema>;
@@ -85,6 +86,7 @@ export function rentalChoice(category: VenueRentalCategory, venue: Pick<Venue, "
         unit: usesCurrentPricing ? venue.pricingModel : category.unit,
         stay: usesCurrentPricing ? venue.hasOvernightStay : category.stay,
         weekdays: category.weekdays.split(",").map(Number),
+        publicEnabled: category.publicEnabled,
     };
 }
 
@@ -143,6 +145,14 @@ export async function listRentalCategories(venue: Venue) {
         currentPricing: { unit: venue.pricingModel, stay: venue.hasOvernightStay, rateCents: legacyRate(venue) },
         categories: await Promise.all(categories.map((category) => manageCategory(prisma, venue, category))),
     };
+}
+
+export function inheritedCategoryPublicEnabled(venueEnabled: boolean, archivedAt: Date | null) {
+    return venueEnabled && archivedAt === null;
+}
+
+export function visiblePublicChoices<T extends { publicEnabled: boolean; usesCurrentPricing?: boolean }>(choices: T[]) {
+    return choices.flatMap(({ usesCurrentPricing, publicEnabled, ...category }) => publicEnabled ? [category] : []);
 }
 
 export async function rentalChoices(venue: Pick<Venue, "id" | "legacyRentalCategoryId" | "pricingModel" | "hasOvernightStay">) {

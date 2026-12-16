@@ -22,7 +22,7 @@ import { applyProposalDiscount, discountPercentValue, NO_DISCOUNT } from "../../
 import { HttpForbiddenError } from "../../../errors/errors-type/http-forbidden-error";
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
 import { NO_QUOTE_MESSAGE } from "../quote-proposal/use-case-quote-proposal";
-import { authorizeRentalCreation, negotiatedRental, quoteRental, rentalUnit, rentalWrite, resolveRental } from "../rental-pricing";
+import { authorizeRentalCreation, negotiatedRental, quoteRental, rejectUnpublishedAnonymousRental, rentalUnit, rentalWrite, resolveRental } from "../rental-pricing";
 import { armAttributionReplay, lockReferralOrigin, prepareAttribution } from "../../partners/attribute";
 
 class CreateProposalPerPersonUseCase {
@@ -73,6 +73,7 @@ class CreateProposalPerPersonUseCase {
             throw new HttpResourceNotFoundError("Locacao")
         }
         const rental = await resolveRental(venue, params.type, quotedDates, rentalCategoryId, true);
+        rejectUnpublishedAnonymousRental(authUserId, rentalCategoryId, rental?.category);
         await authorizeRentalCreation(venue, rentalCategoryId, totalAmountInputFormated, authUserId, this.courtesyAuthorizer, Boolean(rental && !rentalCategoryId));
         const quantity = { guestNumber: Number(guestNumber), exemptGuestCount, halfGuestCount };
         const rest = { ...fields, ...rentalWrite(rental, quantity), eventCategory: resolveEventCategory(params.type, eventCategory), exemptGuestCount: exemptGuestCount || undefined, halfGuestCount: halfGuestCount || undefined, extraHourCourtesyQuantity: extraHourCourtesyQuantity || undefined, extraHourPriceCents };

@@ -17,6 +17,11 @@ import { PrismaPortalStore } from "../repositories/in-prisma/partner-portal-in-p
 import { previewSellerPortal } from "../use-cases/partners/portal";
 import { writePortalError } from "./partner-portal";
 import { portalPageSchema } from "../zod/partner-portal";
+import { SellerMarketError } from "../use-cases/sellers/seller-account";
+import {
+    publishSellerIncentive, retireSellerIncentive, sellerCategoryRateBody, sellerCommissionSettings,
+    sellerIncentiveBody, setSellerCategoryRate,
+} from "../use-cases/sellers/seller-incentives";
 import prisma from "../services/prisma-client";
 
 const sellerSelect = {
@@ -57,6 +62,9 @@ function payoutData(input: ReturnType<typeof parseSellerSettings>) {
 const DUPLICATE_SELLER = "Já existe um vendedor vinculado a este parceiro.";
 
 export function sellerFailure(error: unknown): { status: number; body: { message: string; code?: string } } {
+    if (error instanceof SellerMarketError) {
+        return { status: error.status, body: { message: error.message, code: error.code } };
+    }
     if (error instanceof ZodError) {
         return { status: 400, body: { message: "Confira os dados do vendedor." } };
     }
@@ -168,6 +176,59 @@ sellerRoutes.get("/partner-options", sellerAccess("manage"), async (req, res) =>
     }
 });
 
+sellerRoutes.get("/commission-settings", sellerAccess("read"), async (req, res) => {
+    try {
+        res.json(await sellerCommissionSettings(prisma, req.params.venueId));
+    } catch (error) {
+        sellerError(res, error);
+    }
+});
+
+sellerRoutes.get("/:sellerId/commission-settings", sellerAccess("read"), async (req, res) => {
+    try {
+        res.json(await sellerCommissionSettings(prisma, req.params.venueId, req.params.sellerId));
+    } catch (error) {
+        sellerError(res, error);
+    }
+});
+
+sellerRoutes.put("/:sellerId/category-rates/:categoryId", sellerAccess("manage", { mutation: true }), async (req, res) => {
+    try {
+        const { rateBps } = sellerCategoryRateBody.parse(req.body);
+        await setSellerCategoryRate(prisma, { venueId: req.params.venueId, partnershipId: req.params.sellerId },
+            z.string().uuid().parse(req.params.categoryId), rateBps);
+        res.sendStatus(204);
+    } catch (error) {
+        sellerError(res, error);
+    }
+});
+
+sellerRoutes.post("/incentives", sellerAccess("manage", { mutation: true }), async (req, res) => {
+    try {
+        res.status(201).json(await publishSellerIncentive(prisma, req.params.venueId, sellerIncentiveBody.parse(req.body)));
+    } catch (error) {
+        sellerError(res, error);
+    }
+});
+
+sellerRoutes.put("/incentives/:versionId", sellerAccess("manage", { mutation: true }), async (req, res) => {
+    try {
+        const versionId = z.string().uuid().parse(req.params.versionId);
+        res.json(await publishSellerIncentive(prisma, req.params.venueId, sellerIncentiveBody.parse(req.body), versionId));
+    } catch (error) {
+        sellerError(res, error);
+    }
+});
+
+sellerRoutes.delete("/incentives/:versionId", sellerAccess("manage", { mutation: true }), async (req, res) => {
+    try {
+        await retireSellerIncentive(prisma, req.params.venueId, z.string().uuid().parse(req.params.versionId));
+        res.sendStatus(204);
+    } catch (error) {
+        sellerError(res, error);
+    }
+});
+
 sellerRoutes.get("/:sellerId", sellerAccess("read"), async (req, res) => {
     try {
         const row = await prisma.partnership.findFirst({
@@ -188,7 +249,7 @@ sellerRoutes.post("/", sellerAccess("manage", { mutation: true }), async (req, r
     try {
         const input = parseSellerSettings(req.body);
         const venueId = req.params.venueId;
-        assertPartnerRate(input.enabled, input.rateBps);
+        assertPartnerRate(true, input.rateBps);
         assertSellerActivationEmail(input.enabled, input.email);
         const publicCode = partnerPublicCode();
         const row = await prisma.$transaction(async (tx) => {
@@ -222,7 +283,7 @@ sellerRoutes.patch("/:sellerId", sellerAccess("manage", { mutation: true }), asy
         const input = parseSellerUpdate(req.body);
         const venueId = req.params.venueId;
         const id = req.params.sellerId;
-        assertPartnerRate(input.enabled, input.rateBps);
+        assertPartnerRate(true, input.rateBps);
         const row = await prisma.$transaction(async (tx) => {
             await tx.$queryRaw`SELECT id FROM venue WHERE id = ${venueId} FOR UPDATE`;
             const existing = await tx.partnership.findFirst({

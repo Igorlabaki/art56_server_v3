@@ -48,6 +48,13 @@ export function rentalNights(start: Date, end: Date) {
     return (Date.parse(wallClockDateIsoFromDate(end)) - Date.parse(wallClockDateIsoFromDate(start))) / DAY;
 }
 
+export function rejectUnpublishedAnonymousRental(
+    authUserId: string | null, rentalCategoryId: string | undefined, category: { publicEnabled: boolean } | null | undefined,
+) {
+    if (authUserId || !rentalCategoryId) return;
+    if (!category?.publicEnabled) throw new HttpResourceNotFoundError("Categoria disponível");
+}
+
 export async function authorizeRentalCreation(
     venue: RentalVenue, categoryId: string | undefined, total: number, userId: string | null, authorizer?: CourtesyAuthorizer,
     implicit = false,

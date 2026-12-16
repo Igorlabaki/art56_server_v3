@@ -1,9 +1,12 @@
 import { Prisma, PrismaClient } from "@prisma/client";
 import { localDevHostname } from "../../functions/venue-domain-hostname";
 import { localDateParts } from "../../functions/local-date";
+import { wallClockDateIsoFromDate } from "../../functions/wall-clock-datetime";
+import { loadSellerIncentiveRates } from "../../use-cases/sellers/seller-incentives";
 import { partnerDigestEquals } from "../../functions/partner-credential";
 import { partnerOperationAllowed, sellerOperationAllowed } from "../../functions/partner-permissions";
 import { loadVenuePermissionCsv } from "../../middleware/partnerAccess";
+import { currentCommissionCycle, netCommissionPaid, pendingCommissionCents } from "../../use-cases/partners/commission-cycle";
 import {
     PortalIdentity,
     PortalOrder,
@@ -18,6 +21,8 @@ type CommissionRow = {
     status: "DUE" | "ZERO" | "PAID" | "VOID" | "REVIEW";
     basisCents: bigint;
     dueCents: bigint;
+    rateBps: number;
+    rateOrigin: string | null;
     movements: Array<{ kind: "PAY" | "REVERSE"; amountCents: bigint }>;
 };
 
@@ -33,29 +38,27 @@ function civilDate(date: Date): string {
 }
 
 function currentCommission(rows: CommissionRow[]): CommissionRow | null {
-    const open = rows.find((row) => row.endedAt == null);
-    if (open) return open;
-    return [...rows].sort((left, right) => right.cycle - left.cycle)[0] ?? null;
-}
-
-function netPaid(movements: CommissionRow["movements"]): bigint {
-    return movements.reduce((sum, line) => sum + (line.kind === "PAY" ? line.amountCents : -line.amountCents), 0n);
+    return currentCommissionCycle(rows);
 }
 
 function toOrder(row: {
     id: string;
     rateBps: number;
+    rateOrigin?: string;
+    sellerIncentives: boolean;
     proposal: { startDate: Date; eventCategory: string | null; type: string };
     commissions: CommissionRow[];
 }): PortalOrder {
     const current = currentCommission(row.commissions);
+    const date = row.sellerIncentives ? wallClockDateIsoFromDate(row.proposal.startDate) : civilDate(row.proposal.startDate);
     if (!current) {
         return {
             referralId: row.id,
             event: row.proposal.eventCategory ?? row.proposal.type,
-            date: civilDate(row.proposal.startDate),
+            date,
             closed: false,
             rateBps: row.rateBps,
+            ...(row.rateOrigin && { rateOrigin: row.rateOrigin }),
             basisCents: 0n,
             dueCents: 0n,
             status: "OPEN",
@@ -66,14 +69,15 @@ function toOrder(row: {
             reviewCents: 0n,
         };
     }
-    const paid = netPaid(current.movements);
-    const pending = current.status === "DUE" && current.dueCents > paid ? current.dueCents - paid : 0n;
+    const paid = netCommissionPaid(current.movements);
+    const pending = pendingCommissionCents(current.status, current.dueCents, paid);
     return {
         referralId: row.id,
         event: row.proposal.eventCategory ?? row.proposal.type,
-        date: civilDate(row.proposal.startDate),
+        date,
         closed: true,
-        rateBps: row.rateBps,
+        rateBps: current.rateBps,
+        ...(current.rateOrigin && { rateOrigin: current.rateOrigin }),
         basisCents: current.basisCents,
         dueCents: current.dueCents,
         status: current.status,
@@ -219,8 +223,10 @@ export class PrismaPortalStore implements PortalStore {
             where: { partnershipId, id: referralId },
             select: {
                 id: true,
+                venueId: true,
                 rateBps: true,
-                proposal: { select: { startDate: true, eventCategory: true, type: true } },
+                sellerIncentives: true,
+                proposal: { select: { startDate: true, endDate: true, rentalCategoryId: true, eventCategory: true, type: true } },
                 commissions: {
                     select: {
                         cycle: true,
@@ -228,12 +234,20 @@ export class PrismaPortalStore implements PortalStore {
                         status: true,
                         basisCents: true,
                         dueCents: true,
+                        rateBps: true,
+                        rateOrigin: true,
                         movements: { select: { kind: true, amountCents: true } },
                     },
                 },
             },
         });
-        return rows.map(toOrder);
+        const open = rows.filter((row) => row.sellerIncentives && row.commissions.length === 0);
+        if (!open.length) return rows.map(toOrder);
+        const venueId = open[0].venueId;
+        const categoryIds = [...new Set(open.flatMap(({ proposal }) => proposal.rentalCategoryId ? [proposal.rentalCategoryId] : []))];
+        const estimate = await loadSellerIncentiveRates(this.prisma, { venueId, partnershipId }, categoryIds, new Date());
+        return rows.map((row) => row.sellerIncentives && row.venueId === venueId && !row.commissions.length
+            ? toOrder({ ...row, ...estimate(row.rateBps, row.proposal.rentalCategoryId, row.proposal) }) : toOrder(row));
     }
 
     async preview(userId: string, venueId: string, contactId: string): Promise<{ identity: PortalIdentity; allowed: boolean } | null> {

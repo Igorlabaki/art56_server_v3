@@ -12,6 +12,9 @@ export function notificationListWhere(query: NotificationListDbQuery): Prisma.No
     ...(query.q ? { content: { contains: query.q } } : {}),
     ...(query.type ? { type: query.type } : {}),
     ...(query.isRead !== undefined ? { isRead: query.isRead } : {}),
+    ...(query.sellerId
+      ? { proposal: { is: { referral: { is: { venueId: query.venueId, partnershipId: query.sellerId } } } } }
+      : {}),
   };
 }
 
@@ -114,6 +117,27 @@ export class PrismaNotificationRepository implements NotificationRepositoryInter
     return { proposals, events };
   }
 
+  async proposalReferrers(venueId: string, proposalIds: string[]) {
+    const ids = [...new Set(proposalIds)];
+    if (!ids.length) return [];
+    return this.prisma.referral.findMany({
+      where: { venueId, proposalId: { in: ids } },
+      select: { proposalId: true, partnerLabel: true, partnershipId: true },
+    });
+  }
+
+  async referralSellers(venueId: string) {
+    const rows = await this.prisma.referral.groupBy({
+      by: ["partnershipId"],
+      where: { venueId },
+      _max: { partnerLabel: true },
+    });
+    return rows.flatMap((row) => {
+      const name = row._max.partnerLabel?.trim();
+      return name ? [{ sellerId: row.partnershipId, name }] : [];
+    }).sort((left, right) => left.name.localeCompare(right.name, "pt-BR") || left.sellerId.localeCompare(right.sellerId));
+  }
+
   async list(query: NotificationListDbQuery): Promise<{ items: Notification[]; total: number }> {
     const where = notificationListWhere(query);
     const orderBy = [{ createdAt: "desc" as const }, { id: "desc" as const }];
@@ -151,8 +175,8 @@ export class PrismaNotificationRepository implements NotificationRepositoryInter
     };
   }
 
-  async markUnreadAsRead(params: { venueId: string; proposalId?: string }): Promise<number> {
-    const result = await this.prisma.notification.updateMany({
+  async markUnreadAsRead(params: Parameters<NotificationRepositoryInterface["markUnreadAsRead"]>[0]): Promise<number> {
+    const writeCommon = this.prisma.notification.updateMany({
       where: {
         venueId: params.venueId,
         isRead: false,
@@ -160,6 +184,19 @@ export class PrismaNotificationRepository implements NotificationRepositoryInter
       },
       data: { isRead: true },
     });
-    return result.count;
+    if (!params.sellerRead) return (await writeCommon).count;
+    const { userId, cutoff } = params.sellerRead;
+    const [common, commercial] = await this.prisma.$transaction([
+      writeCommon,
+      this.prisma.$executeRaw`
+        INSERT IGNORE INTO seller_application_notice_read (noticeId, userId, readAt)
+        SELECT n.id, ${userId}, CURRENT_TIMESTAMP(3)
+        FROM seller_application_notice n
+        JOIN seller_application s ON s.id = n.applicationId AND s.venueId = n.venueId
+        LEFT JOIN seller_application_notice_read r ON r.noticeId = n.id AND r.userId = ${userId}
+        WHERE n.venueId = ${params.venueId} AND n.audience = 'VENUE' AND n.createdAt <= ${cutoff}
+          AND r.noticeId IS NULL`,
+    ]);
+    return common.count + commercial;
   }
 }

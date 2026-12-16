@@ -4,13 +4,18 @@ import { describe, expect, it, vi } from "vitest";
 import { DateEventType, Notification, NotificationType } from "@prisma/client";
 import { handleErrors } from "../../../errors/error-handler";
 import { NotificationListDbQuery, NotificationRepositoryInterface } from "../../../repositories/interface/notification-repository-interface";
-import { notificationSummaryWheres } from "../../../repositories/in-prisma/notification-in-prisma-repository";
+import { notificationListWhere, notificationSummaryWheres } from "../../../repositories/in-prisma/notification-in-prisma-repository";
 import { listNotificationRequestQuerySchema } from "../../../zod/notification/list-notification-query-schema";
+import { HttpForbiddenError } from "../../../errors/errors-type/http-forbidden-error";
+import { ListNotificationController } from "./controller-list-notification";
 import { ListNotificationsUseCase } from "./use-case-list-notification";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-type Row = Pick<Notification, "id" | "venueId" | "content" | "type" | "isRead" | "createdAt" | "proposalId" | "dateEventId">;
+type Row = Pick<Notification, "id" | "venueId" | "content" | "type" | "isRead" | "createdAt" | "proposalId" | "dateEventId"> & {
+  sellerId?: string;
+  sellerName?: string;
+};
 
 function row(index: number, extra: Partial<Row> = {}): Row {
   const n = String(index).padStart(2, "0");
@@ -36,6 +41,7 @@ function matches(item: Row, query: NotificationListDbQuery) {
   if (query.q && !includes(item.content, query.q)) return false;
   if (query.type && item.type !== query.type) return false;
   if (query.isRead !== undefined && item.isRead !== query.isRead) return false;
+  if (query.sellerId && item.sellerId !== query.sellerId) return false;
   return true;
 }
 
@@ -46,6 +52,19 @@ function harness(rows: Row[], dates?: { proposals?: { id: string; startDate: Dat
     proposalDateContext: vi.fn(async () => {
       if (dates?.fail) throw new Error("agenda indisponivel");
       return { proposals: dates?.proposals ?? [], events: dates?.events ?? [] };
+    }),
+    proposalReferrers: vi.fn(async (_venueId: string, ids: string[]) => ids.flatMap((id) => {
+      const item = rows.find((row) => row.proposalId === id && row.sellerId && row.sellerName);
+      return item?.sellerId && item.sellerName
+        ? [{ proposalId: id, partnershipId: item.sellerId, partnerLabel: item.sellerName }]
+        : [];
+    })),
+    referralSellers: vi.fn(async () => {
+      const seen = new Map<string, string>();
+      for (const item of rows) {
+        if (item.sellerId && item.sellerName) seen.set(item.sellerId, item.sellerName);
+      }
+      return [...seen.entries()].map(([sellerId, name]) => ({ sellerId, name }));
     }),
     list: vi.fn(async (query: NotificationListDbQuery) => {
       listCalls.push(query);
@@ -80,6 +99,30 @@ function harness(rows: Row[], dates?: { proposals?: { id: string; startDate: Dat
 }
 
 describe("listar notificacoes", () => {
+  it("só consulta o feed comercial com adesão e operador autorizado", async () => {
+    const { repository, listCalls } = harness([row(1)]);
+    const notice = { ...row(2, { proposalId: null }), type: "SELLER_APPLICATION" as const, applicationId: "application-1" };
+    const feed = { list: vi.fn(async () => ({
+      items: [notice], total: 12,
+      counts: { unread: 2, last1Day: 3, last7Days: 6, last30Days: 8, previous: { last1Day: 2, last7Days: 4, last30Days: 0 } },
+    })) };
+    const useCase = new ListNotificationsUseCase(repository, feed);
+    const query = { venueId: "venue-1", page: 2, summary: true };
+
+    await useCase.execute(query, "viewer-1");
+    await useCase.execute({ ...query, includeSellerApplications: true });
+    const forbidden = await useCase.execute({ ...query, includeSellerApplications: true, type: "SELLER_APPLICATION" });
+    expect(listCalls).toHaveLength(2);
+    expect(forbidden).toMatchObject({ count: 0, data: { notificationList: [], summary: { unread: 0 } } });
+    expect(feed.list).not.toHaveBeenCalled();
+
+    const mixed = await useCase.execute({ ...query, includeSellerApplications: true }, "viewer-1");
+    expect(feed.list).toHaveBeenCalledWith(expect.objectContaining({ userId: "viewer-1", skip: 10, take: 10 }));
+    expect(mixed.data.notificationList).toEqual([{ ...notice, dateAvailability: null }]);
+    expect(mixed.pagination).toMatchObject({ total: 12, totalPages: 2 });
+    expect(mixed.data.summary?.change).toEqual({ last1Day: 50, last7Days: 50, last30Days: null });
+  });
+
   it("pagina de 10 com total do filtro", async () => {
     const { useCase, listCalls } = harness(Array.from({ length: 25 }, (_, index) => row(index + 1)));
     const first = await useCase.execute({ venueId: "venue-1", page: 1, summary: false });
@@ -266,6 +309,78 @@ describe("listar notificacoes", () => {
     ]);
     const response = await useCase.execute({ venueId: "venue-1", page: 1, summary: false });
     expect(response.data.notificationList.map((item) => item.id)).toEqual(["n-b", "n-c", "n-a"]);
+  });
+
+  it("indicacao de vendedor vira flag e o filtro reduz lista e cards", async () => {
+    const createdAt = new Date();
+    const rows = [
+      row(1, { sellerId: "seller-1", sellerName: "Marina", createdAt }),
+      row(2, { sellerId: "seller-2", sellerName: "Caio", createdAt }),
+      row(3, { type: NotificationType.VISIT, proposalId: null, createdAt }),
+    ];
+    const { useCase, listCalls, summaryCalls, repository } = harness(rows);
+    const open = await useCase.execute(
+      { venueId: "venue-1", page: 1, summary: true, sellers: true },
+      undefined,
+      { includeOrigin: true },
+    );
+    expect(open.data.notificationList.find((item) => item.id === "n-01")?.referrer).toEqual({ name: "Marina", sellerId: "seller-1" });
+    expect(open.data.notificationList.find((item) => item.id === "n-03")).not.toHaveProperty("referrer");
+    expect(open.data.sellerOptions).toEqual([
+      { sellerId: "seller-1", name: "Marina" },
+      { sellerId: "seller-2", name: "Caio" },
+    ]);
+
+    const filtered = await useCase.execute(
+      { venueId: "venue-1", page: 1, summary: true, sellerId: "seller-1" },
+      undefined,
+      { includeOrigin: true },
+    );
+    expect(filtered.data.notificationList.map((item) => item.id)).toEqual(["n-01"]);
+    expect(filtered.pagination?.total).toBe(1);
+    expect(filtered.data.summary?.last30Days).toBe(1);
+    expect(listCalls.at(-1)).toMatchObject({ sellerId: "seller-1" });
+    expect(summaryCalls.at(-1)).toMatchObject({ sellerId: "seller-1" });
+    expect(repository.proposalReferrers).toHaveBeenCalled();
+  });
+
+  it("sellerId sem origem e recusado e aviso comercial nao ganha flag", async () => {
+    const { useCase, repository } = harness([row(1, { sellerId: "seller-1", sellerName: "Marina" })]);
+    await expect(useCase.execute(
+      { venueId: "venue-1", page: 1, summary: false, sellerId: "seller-1" },
+    )).rejects.toBeInstanceOf(HttpForbiddenError);
+
+    const notice = { ...row(2, { proposalId: "p-02", sellerId: "seller-1", sellerName: "Marina" }), type: "SELLER_APPLICATION" as const, applicationId: "application-1" };
+    const feed = { list: vi.fn(async () => ({ items: [notice], total: 1, counts: null })) };
+    const mixed = new ListNotificationsUseCase(repository, feed);
+    const response = await mixed.execute(
+      { venueId: "venue-1", page: 1, summary: false, includeSellerApplications: true, sellerId: "seller-1" },
+      "viewer-1",
+      { includeOrigin: true },
+    );
+    expect(feed.list).toHaveBeenCalledWith(expect.objectContaining({ sellerId: "seller-1" }));
+    expect(response.data.notificationList[0]).not.toHaveProperty("referrer");
+
+    const hidden = await useCase.execute({ venueId: "venue-1", page: 1, summary: false, sellers: true });
+    expect(hidden.data.notificationList[0]).not.toHaveProperty("referrer");
+    expect(hidden.data).not.toHaveProperty("sellerOptions");
+
+    const controller = new ListNotificationController(useCase, async () => ({ includeOrigin: false }));
+    const resp = { set: vi.fn(), status: vi.fn(), json: vi.fn() };
+    resp.status.mockReturnValue(resp);
+    await controller.handle({
+      query: { page: "1", summary: "false", sellerId: "seller-1" },
+      params: { venueId: "venue-1" },
+      user: { id: "viewer-1" },
+    } as never, resp as never);
+    expect(resp.status).toHaveBeenCalledWith(403);
+
+    const feedSource = readFileSync(resolve(process.cwd(), "src/repositories/in-prisma/venue-notification-feed.ts"), "utf8");
+    expect(feedSource).toContain("LEFT JOIN referral ref ON ref.proposalId = n.proposalId AND ref.venueId = n.venueId");
+    expect(feedSource).toContain("feed.sellerId = ${query.sellerId}");
+    expect(notificationListWhere({ venueId: "venue-1", sellerId: "seller-1" }).proposal).toEqual({
+      is: { referral: { is: { venueId: "venue-1", partnershipId: "seller-1" } } },
+    });
   });
 
   it("query aceita pagina, busca e tipo e nao cria coluna nem indice", () => {

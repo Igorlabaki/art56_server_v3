@@ -23,13 +23,13 @@ export class PrismaDateEventRepository implements DateEventRepositoryInterface {
     });
   }
 
-  private async syncClosure(db: Prisma.TransactionClient, venueId: string, proposalId: string) {
+  private async syncClosure(db: Prisma.TransactionClient, venueId: string, proposalId: string, rescheduled = false) {
     const other = await db.dateEvent.findFirst({
       where: { venueId, proposalId, type: { in: closingDateTypes } },
       select: { id: true },
     });
     await db.proposal.update({ where: { id: proposalId }, data: { approved: Boolean(other) } });
-    await reconcileAgendaObligation(db, { venueId, proposalId });
+    await reconcileAgendaObligation(db, { venueId, proposalId, rescheduled });
   }
 
   checkAvailability(params: ValidateDateParam): Promise<DateEvent | null> {
@@ -98,8 +98,10 @@ export class PrismaDateEventRepository implements DateEventRepositoryInterface {
       if (current.proposalId && (data.type ?? current.type) !== "VISIT") {
         await this.checkProposal(db, current.proposalId, venueId, { startDate, endDate, type: data.type ?? current.type });
       }
+      const rescheduled = +current.startDate !== +startDate || +current.endDate !== +endDate
+        || current.type !== (data.type ?? current.type);
       const event = await db.dateEvent.update({ where: { id: dateEventId }, data });
-      if (current.proposalId) await this.syncClosure(db, venueId, current.proposalId);
+      if (current.proposalId) await this.syncClosure(db, venueId, current.proposalId, rescheduled);
       return event;
     });
   }

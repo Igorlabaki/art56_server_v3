@@ -9,6 +9,7 @@ import {
 import { partnerWritesEnabled } from "../../functions/partner-activation";
 import { minimizePartnerAudit } from "../../functions/partner-permissions";
 import { recordSellerNotice } from "../sellers/seller-notice";
+import { resolveSellerIncentiveRate, SellerRateDecision } from "../sellers/seller-incentives";
 
 export const closingDateTypes: DateEventType[] = ["EVENT", "PRODUCTION", "BARTER", "OVERNIGHT"];
 
@@ -44,7 +45,7 @@ export type AgendaReconcileResult = {
 
 export async function reconcileAgendaObligation(
     db: AgendaDb,
-    input: { venueId: string; proposalId: string },
+    input: { venueId: string; proposalId: string; rescheduled?: boolean },
 ): Promise<AgendaReconcileResult> {
     if (!partnerWritesEnabled()) return { cycle: null, status: null };
 
@@ -57,26 +58,31 @@ export async function reconcileAgendaObligation(
             extraHourPrice: true,
             extraHoursQty: true,
             discountPercent: true,
+            rentalCategoryId: true,
         },
     });
     if (!proposal) return { cycle: null, status: null };
 
     const referral = await db.referral.findUnique({
         where: { proposalId: input.proposalId },
-        select: { id: true, venueId: true, partnershipId: true, rateBps: true },
+        select: { id: true, venueId: true, partnershipId: true, rateBps: true, sellerIncentives: true },
     });
     if (!referral || referral.venueId !== input.venueId) return { cycle: null, status: null };
 
-    const open = await db.dateEvent.findFirst({
+    const reservation = await db.dateEvent.findFirst({
         where: { venueId: input.venueId, proposalId: input.proposalId, type: { in: closingDateTypes } },
-        select: { id: true },
+        orderBy: [{ startDate: "asc" }, { id: "asc" }],
+        select: { startDate: true, endDate: true },
     });
     const active = await db.partnerCommission.findFirst({
         where: { referralId: referral.id, activeKey: { not: null } },
-        select: { id: true, cycle: true, status: true, version: true, activeKey: true },
+        select: {
+            id: true, cycle: true, status: true, version: true, activeKey: true, closedAt: true,
+            rateBps: true, incentiveVersionId: true, rentalCategoryId: true,
+        },
     });
 
-    if (!open) {
+    if (!reservation) {
         if (active) await voidUnpaid(db, input.venueId, referral, active);
         const current = await db.partnerCommission.findFirst({
             where: { referralId: referral.id, activeKey: { not: null } },
@@ -85,8 +91,44 @@ export async function reconcileAgendaObligation(
         return { cycle: current?.cycle ?? null, status: current?.status ?? null };
     }
 
-    if (active) return { cycle: active.cycle, status: active.status };
-    return openCycle(db, input.venueId, proposal, referral);
+    const decide = (at: Date) => resolveSellerIncentiveRate(
+        db, { venueId: input.venueId, partnershipId: referral.partnershipId },
+        referral.rateBps, proposal.rentalCategoryId, reservation, at,
+    );
+    if (active) {
+        if (referral.sellerIncentives && input.rescheduled && active.status !== "REVIEW") {
+            const next = await decide(active.closedAt);
+            if (next.rateBps !== active.rateBps || next.rentalCategoryId !== active.rentalCategoryId
+                || (next.incentiveVersionId ?? null) !== active.incentiveVersionId) {
+                await reviewCommission(db, input.venueId, referral, active, "remarcação alterou a regra da comissão");
+                return { cycle: active.cycle, status: "REVIEW" };
+            }
+        }
+        return { cycle: active.cycle, status: active.status };
+    }
+    const confirmedAt = new Date();
+    const decision = referral.sellerIncentives ? await decide(confirmedAt) : undefined;
+    return openCycle(db, input.venueId, proposal, referral, confirmedAt, decision);
+}
+
+async function reviewCommission(db: AgendaDb, venueId: string, referral: AgendaReferral, active: AgendaCommission, reason: string) {
+    if (active.status === "REVIEW") return;
+    const marked = await db.partnerCommission.updateMany({
+        where: { id: active.id, version: active.version, activeKey: referral.id },
+        data: { status: "REVIEW", version: { increment: 1 } },
+    });
+    if (marked.count !== 1) throw new HttpConflictError("Obrigação");
+    await db.partnerAudit.create({
+        data: {
+            venueId, partnershipId: referral.partnershipId, commissionId: active.id,
+            action: "commission.review", systemOrigin: true,
+            after: minimizePartnerAudit({ cycle: active.cycle, status: "REVIEW", reason }) as Prisma.InputJsonValue,
+        },
+    });
+    await recordSellerNotice(db, {
+        partnershipId: referral.partnershipId, venueId, kind: "COMMISSION_REVIEW",
+        sourceKey: `review:${active.id}:${active.version}`,
+    });
 }
 
 async function voidUnpaid(
@@ -101,28 +143,7 @@ async function voidUnpaid(
     });
     const net = movements.reduce((sum, line) => sum + (line.kind === "PAY" ? line.amountCents : -line.amountCents), 0n);
     if (active.status === "PAID" || active.status === "REVIEW" || net !== 0n) {
-        if (active.status === "REVIEW") return;
-        const marked = await db.partnerCommission.updateMany({
-            where: { id: active.id, version: active.version, activeKey: referral.id },
-            data: { status: "REVIEW", version: { increment: 1 } },
-        });
-        if (marked.count !== 1) throw new HttpConflictError("Obrigação");
-        await db.partnerAudit.create({
-            data: {
-                venueId,
-                partnershipId: referral.partnershipId,
-                commissionId: active.id,
-                action: "commission.review",
-                systemOrigin: true,
-                after: minimizePartnerAudit({ cycle: active.cycle, status: "REVIEW", reason: "reabertura paga" }) as Prisma.InputJsonValue,
-            },
-        });
-        await recordSellerNotice(db, {
-            partnershipId: referral.partnershipId,
-            venueId,
-            kind: "COMMISSION_REVIEW",
-            sourceKey: `review:${active.id}:${active.version}`,
-        });
+        await reviewCommission(db, venueId, referral, active, "reabertura paga");
         return;
     }
     if (active.status !== "DUE" && active.status !== "ZERO") return;
@@ -149,6 +170,8 @@ async function openCycle(
     venueId: string,
     proposal: AgendaProposal,
     referral: AgendaReferral,
+    confirmedAt: Date,
+    decision?: SellerRateDecision,
 ): Promise<AgendaReconcileResult> {
     const previous = await db.partnerCommission.findFirst({
         where: { referralId: referral.id },
@@ -156,11 +179,12 @@ async function openCycle(
         select: { cycle: true },
     });
     const cycle = (previous?.cycle ?? 0) + 1;
+    const rateBps = decision?.rateBps ?? referral.rateBps;
     let basisCents: bigint;
     let dueCents: bigint;
     try {
         basisCents = proposalBasisCents(proposal);
-        dueCents = commissionCents(basisCents, referral.rateBps);
+        dueCents = commissionCents(basisCents, rateBps);
     } catch (error) {
         if (error instanceof PartnerMoneyError) {
             throw new HttpBadRequestError("A base da comissão não pôde ser apurada.");
@@ -176,10 +200,11 @@ async function openCycle(
                 referralId: referral.id,
                 cycle,
                 basisCents,
-                rateBps: referral.rateBps,
+                ...decision,
+                rateBps,
                 dueCents,
                 status,
-                closedAt: new Date(),
+                closedAt: confirmedAt,
                 activeKey: referral.id,
             },
             select: { id: true, cycle: true, status: true },
@@ -195,7 +220,7 @@ async function openCycle(
                     cycle,
                     status,
                     basisCents: basisCents.toString(),
-                    rateBps: referral.rateBps,
+                    rateBps,
                     dueCents: dueCents.toString(),
                 }) as Prisma.InputJsonValue,
             },

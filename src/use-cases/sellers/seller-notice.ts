@@ -9,13 +9,14 @@ export const SELLER_NOTICE_KINDS = [
     "COMMISSION_PAID",
     "COMMISSION_REVIEW",
     "ACCESS_DISABLED",
+    "INCENTIVE_OFFER",
 ] as const;
 
 export type SellerNoticeKind = (typeof SELLER_NOTICE_KINDS)[number];
 
 export const sellerNoticeQuery = z.object({
     q: z.string().trim().max(80).default(""),
-    type: z.enum(["all", "proposal", "commission", "access"]).default("all"),
+    type: z.enum(["all", "proposal", "commission", "access", "incentive"]).default("all"),
     read: z.enum(["all", "read", "unread"]).default("all"),
     page: z.coerce.number().int().min(1).max(10000).default(1),
 });
@@ -45,6 +46,7 @@ export function sellerNoticeReferralId(row: Pick<SellerNoticeRow, "kind" | "sour
 function sellerNoticeType(kind: SellerNoticeKind) {
     if (kind === "REFERRAL") return "proposal";
     if (kind === "ACCESS_DISABLED") return "access";
+    if (kind === "INCENTIVE_OFFER") return "incentive";
     return "commission";
 }
 
@@ -59,6 +61,7 @@ export function sellerNoticePhrase(kind: SellerNoticeKind): string {
     if (kind === "COMMISSION_DUE") return "Comissão a receber";
     if (kind === "COMMISSION_PAID") return "Comissão paga";
     if (kind === "COMMISSION_REVIEW") return "Comissão em revisão";
+    if (kind === "INCENTIVE_OFFER") return "Nova oferta de comissão";
     return "Acesso desativado";
 }
 

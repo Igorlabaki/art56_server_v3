@@ -4,6 +4,11 @@ import { ensureAuthenticate } from "../middleware/ensureAuthenticate";
 import { listNotificationFactory } from "../use-cases/notification/list-notification/factory-list-notification";
 import { readAllNotificationsFactory } from "../use-cases/notification/read-all/factory-read-all";
 import { readNotificationsByProposalFactory } from "../use-cases/notification/read-by-proposal/factory-read-by-proposal";
+import { sellerAccess } from "../middleware/partnerAccess";
+import { accessActor, accessHandler, accessIdentifier } from "./venue-access";
+import { venueAccessNotFound } from "../use-cases/venue-access/policy";
+import { VenueNotificationFeed } from "../repositories/in-prisma/venue-notification-feed";
+import prisma from "../services/prisma-client";
 
 const notificationRoutes = Router();
 
@@ -21,5 +26,15 @@ notificationRoutes.patch("/read-all/:venueId", ensureAuthenticate, requireVenueS
     const controller = readAllNotificationsFactory();
     await controller.handle(req, res);
 });
+
+notificationRoutes.patch("/seller-application/:venueId/:noticeId/read", ensureAuthenticate,
+    requireVenueScope(venueParam, ["VIEW_VENUE_NOTIFICATIONS"]), sellerAccess("read"),
+    accessHandler(async (req, res) => {
+        const venueId = accessIdentifier.parse(req.params.venueId);
+        const noticeId = accessIdentifier.parse(req.params.noticeId);
+        const read = await new VenueNotificationFeed(prisma).markSellerNoticeRead(venueId, accessActor(req), noticeId);
+        if (!read) throw venueAccessNotFound();
+        res.status(204).end();
+    }));
 
 export { notificationRoutes };

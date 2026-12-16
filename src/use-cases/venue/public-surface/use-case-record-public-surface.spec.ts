@@ -24,6 +24,7 @@ function record(): VenueLinkRecord {
         id: "venue-1",
         name: "AR756",
         logoUrl: null,
+        faviconUrl: null,
         slogan: null,
         proposalPrimaryColor: null,
         proposalSecondaryColor: null,

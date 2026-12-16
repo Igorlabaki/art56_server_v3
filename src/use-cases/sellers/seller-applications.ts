@@ -283,6 +283,16 @@ async function applicationViews(db: PrismaClient, rows: ApplicationWithOffers[],
     }));
 }
 
+export function countPendingSellerApplications(db: PrismaClient, actor: ApplicationActor) {
+    return db.sellerApplication.count({
+        where: {
+            ...applicationScope(actor),
+            awaitingActorKind: actor.kind,
+            status: { in: ["PENDING_RESPONSE", "COUNTERED"] },
+        },
+    });
+}
+
 export async function listSellerApplications(db: PrismaClient, actor: ApplicationActor, input: { status?: SellerApplicationStatus; limit: number; cursor?: string }) {
     const cursor = datedMarketCursor(input.cursor);
     const rows = await db.sellerApplication.findMany({

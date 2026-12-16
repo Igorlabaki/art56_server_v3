@@ -3,7 +3,7 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sellerAccountRoutes } from "../../router/seller-marketplace";
-import { applicationActions, nextApplicationTurn, sellerReactivationCandidate } from "./seller-applications";
+import { applicationActions, countPendingSellerApplications, nextApplicationTurn, sellerReactivationCandidate } from "./seller-applications";
 import { legacySellerClaims, sellerAccountCapabilities, sellerFeatures } from "./seller-account";
 import { discoverVenues, encodeMarketCursor, profileMetrics, readMarketCursor, SELLER_DISCOVERY_MIN_SAMPLE } from "./seller-discovery";
 
@@ -18,6 +18,17 @@ describe("turnos de negociação bilateral", () => {
         expect(nextApplicationTurn(counter, initiatorKind, "accept").status).toBe("ACCEPTED");
         expect(() => nextApplicationTurn(counter, initiatorKind, "counter")).toThrow();
         expect(() => nextApplicationTurn(counter, other, "accept")).toThrow();
+    });
+
+    it("conta propostas em aberto que aguardam resposta no escopo de cada parte", async () => {
+        const count = vi.fn().mockResolvedValue(2);
+        const db = { sellerApplication: { count } };
+        const status = { in: ["PENDING_RESPONSE", "COUNTERED"] };
+
+        await expect(countPendingSellerApplications(db as never, { kind: "VENUE", id: "manager", venueId: "venue-1" })).resolves.toBe(2);
+        await expect(countPendingSellerApplications(db as never, { kind: "SELLER", id: "seller-1" })).resolves.toBe(2);
+        expect(count).toHaveBeenNthCalledWith(1, { where: { venueId: "venue-1", awaitingActorKind: "VENUE", status } });
+        expect(count).toHaveBeenNthCalledWith(2, { where: { sellerAccountId: "seller-1", awaitingActorKind: "SELLER", status } });
     });
 });
 

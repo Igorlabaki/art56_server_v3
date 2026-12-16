@@ -13,7 +13,7 @@ import {
     sellerAccountCapabilities, SellerMarketError, sellerResourceMissing, VerifySellerIdentity, verifySellerIdentity,
 } from "../use-cases/sellers/seller-account";
 import {
-    ApplicationActor, createSellerApplication, listApplicationNotices, listSellerApplications,
+    ApplicationActor, countPendingSellerApplications, createSellerApplication, listApplicationNotices, listSellerApplications,
     readApplicationNotices, replySellerApplication, SellerApplicationConflict, sellerApplicationDetail, sellerReactivationCandidate,
 } from "../use-cases/sellers/seller-applications";
 import {
@@ -26,6 +26,8 @@ import { sellerReport } from "../use-cases/sellers/seller-report";
 import { InvalidSellerReportCursor, sellerReportQuerySchema } from "../use-cases/sellers/seller-report-tabs";
 import { portalPageSchema } from "../zod/partner-portal";
 import { sellerSpaceVenueSelect, toSellerSpaceItem } from "../use-cases/sellers/seller-space-card";
+import { InvalidSellerCommissionCursor, listSellerCommissions, sellerCommissionQuery } from "../use-cases/sellers/seller-commissions";
+import { acceptSellerIncentive, listSellerIncentives } from "../use-cases/sellers/seller-incentives";
 
 const credential = z.object({ credential: z.string().trim().min(1).max(12000) });
 const rate = z.number().int().min(0).max(10000);
@@ -134,6 +136,23 @@ export function sellerAccountRoutes(db = prismaClient, verify: VerifySellerIdent
             const partnership = await accountPartnership(db, actor.id, marketId.parse(req.params.venueId));
             await run(req, res, partnership.id, partnership.venue.name, actor.id);
         });
+    router.get("/spaces/:venueId/incentives", space(async (req, res, partnershipId, _name, sellerAccountId) => {
+        res.json(await listSellerIncentives(db, { venueId: req.params.venueId, partnershipId }, sellerAccountId));
+    }));
+    router.post("/spaces/:venueId/incentives/:versionId/accept", space(async (req, res, partnershipId, _name, sellerAccountId) => {
+        const versionId = z.string().uuid().parse(req.params.versionId);
+        await acceptSellerIncentive(db, { venueId: req.params.venueId, partnershipId }, sellerAccountId, versionId);
+        res.sendStatus(204);
+    }));
+    router.get("/spaces/:venueId/commissions", space(async (req, res, partnershipId) => {
+        const query = sellerCommissionQuery.parse(req.query);
+        try {
+            res.json(await listSellerCommissions(db, { partnershipId, venueId: req.params.venueId }, query));
+        } catch (error) {
+            if (!(error instanceof InvalidSellerCommissionCursor)) throw error;
+            res.status(400).json({ code: "INVALID_INPUT", message: "Paginação inválida." });
+        }
+    }));
     router.get("/spaces/:venueId/overview", space(async (req, res, partnershipId) => {
         const { limit, cursor } = portalPageSchema.parse(req.query);
         const result = await legacy.projection(partnershipId, limit, cursor);
@@ -203,6 +222,9 @@ export function sellerAccountRoutes(db = prismaClient, verify: VerifySellerIdent
     router.get("/applications", withAccount( async (req, res, actor) => {
         res.json(await listSellerApplications(db, actor, statusPage.parse(req.query)));
     }));
+    router.get("/applications/pending-count", withAccount(async (_req, res, actor) => {
+        res.json({ count: await countPendingSellerApplications(db, actor) });
+    }));
     router.get("/applications/:id", withAccount( async (req, res, actor) => {
         res.json(await sellerApplicationDetail(db, actor, marketId.parse(req.params.id)));
     }));
@@ -244,6 +266,9 @@ export function venueSellerMarketplaceRoutes(db = prismaClient) {
     }));
     router.get("/seller-applications", ...scope("read", async (req, res, actor) => {
         res.json(await listSellerApplications(db, actor, statusPage.parse(req.query)));
+    }));
+    router.get("/seller-applications/pending-count", ...scope("read", async (_req, res, actor) => {
+        res.json({ count: await countPendingSellerApplications(db, actor) });
     }));
     router.post("/seller-applications", ...scope("manage", async (req, res, actor) => {
         await consumeRate(db, `venue-applications:${actor.venueId}`, 30);

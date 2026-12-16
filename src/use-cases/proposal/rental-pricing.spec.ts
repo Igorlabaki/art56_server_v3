@@ -10,7 +10,7 @@ const at = (day: number, hour: number, minutes = 0) => new Date(Date.UTC(2026, 1
 const category: VenueRentalCategory = {
     id: "category", venueId: "venue", name: "Ensaio editorial", proposalType: "PRODUCTION", unit: "PER_HOUR",
     stay: false, rateCents: 35000, minimumCents: 105000, minimumMinutes: 180,
-    weekdays: "1,2,3,4,5", version: 1, initialKey: null, archivedAt: null,
+    weekdays: "1,2,3,4,5", version: 1, initialKey: null, archivedAt: null, publicEnabled: false,
     createdAt: at(1, 0), updatedAt: at(1, 0),
 };
 const venue = { id: "venue", pricingModel: "PER_PERSON" as const, pricePerPerson: 120, maxGuest: 100 };

@@ -1,5 +1,6 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { wallClockDateIsoFromDate } from "../../functions/wall-clock-datetime";
+import { opaqueRef } from "../../use-cases/partners/portal";
 import { activeSellerPartnership } from "../../use-cases/sellers/seller-account";
 import {
     aggregateSellerBudgets, aggregateSellerCommissions, aggregateSellerEvents, sellerCivilDate,
@@ -75,8 +76,8 @@ export async function readSellerTab(
                 ],
             },
             select: {
-                id: true, basisCents: true, dueCents: true, status: true, rateBps: true, closedAt: true, endedAt: true,
-                referral: { select: { id: true, proposal: { select: { eventCategory: true } } } },
+                id: true, basisCents: true, dueCents: true, status: true, rateBps: true, rateOrigin: true, closedAt: true, endedAt: true,
+                referral: { select: { id: true, proposal: { select: { eventCategory: true, type: true } } } },
                 movements: {
                     where: { venueId: scope.venueId, OR: [
                         { effectiveDate: selectedDates },
@@ -87,7 +88,10 @@ export async function readSellerTab(
             },
         });
         return { ...common, tab: query.tab, data: aggregateSellerCommissions(rows.map((row) => ({
-            ...row, reference: row.referral.id, category: row.referral.proposal.eventCategory,
+            ...row, reference: row.referral.id,
+            eventLabel: row.referral.proposal.eventCategory ?? row.referral.proposal.type,
+            publicRef: opaqueRef(row.referral.id),
+            category: row.referral.proposal.eventCategory,
             closedDate: sellerCivilDate(row.closedAt), endedDate: row.endedAt ? sellerCivilDate(row.endedAt) : null,
         })), query, start, end, today, `${scope.venueId}:${scope.partnershipId}`) };
     });

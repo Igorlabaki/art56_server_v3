@@ -19,6 +19,7 @@ function record(links: VenueLinkRow[] = []): VenueLinkRecord {
         id: "venue-1",
         name: "AR756",
         logoUrl: "https://cdn.example/logo.png",
+        faviconUrl: null,
         slogan: "Casa",
         proposalPrimaryColor: "#111111",
         proposalSecondaryColor: "#ffffff",

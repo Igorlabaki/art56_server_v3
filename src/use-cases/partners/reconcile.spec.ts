@@ -40,6 +40,9 @@ type CommissionRow = {
     cycle: number;
     basisCents: bigint;
     rateBps: number;
+    rateOrigin?: string;
+    rentalCategoryId?: string;
+    incentiveVersionId?: string;
     dueCents: bigint;
     status: string;
     version: number;
@@ -51,7 +54,7 @@ type CommissionRow = {
 class AgendaMemory {
     events: EventRow[] = [];
     proposals: ProposalRow[] = [];
-    referrals: { id: string; venueId: string; partnershipId: string; proposalId: string; rateBps: number }[] = [];
+    referrals: { id: string; venueId: string; partnershipId: string; proposalId: string; rateBps: number; sellerIncentives?: boolean }[] = [];
     commissions: CommissionRow[] = [];
     movements: { commissionId: string; kind: "PAY" | "REVERSE"; amountCents: bigint }[] = [];
     audits: { action: string; commissionId: string | null }[] = [];
@@ -133,6 +136,17 @@ class AgendaMemory {
         findUnique: async (args: { where: { proposalId: string } }) => {
             return this.referrals.find((row) => row.proposalId === args.where.proposalId) ?? null;
         },
+    };
+
+    partnership = { findFirst: async () => ({ rateBps: 800 }) };
+    venueRentalCategory = { findMany: async () => [{ id: "film" }] };
+    sellerCategoryRate = { findMany: async () => [{ rentalCategoryId: "film", rateBps: 700 }] };
+    sellerIncentiveAcceptance = {
+        findMany: async () => [1100, 1200, 1300].map((rateBps) => ({
+            id: `acceptance-${rateBps}`, versionId: `version-${rateBps}`,
+            version: { rentalCategoryId: "film", rateBps, weekdays: rateBps === 1300 ? "5" : "1",
+                eventFrom: "2026-06-01", eventThrough: "2026-06-30", confirmThrough: null },
+        })),
     };
 
     partnerCommission = {
@@ -460,6 +474,26 @@ describe("apuração da agenda", () => {
         expect(repository).toMatch(/assertProposalOptionClosure/);
         expect(repository).toMatch(/reconcileAgendaObligation/);
         expect(client).not.toMatch(/partnerCommission|reconcileAgendaObligation/);
+    });
+
+    it("grava o melhor incentivo para o dia do evento e preserva o valor na remarcação", async () => {
+        const memory = new AgendaMemory();
+        seed(memory, "p1", "PRODUCTION", 800);
+        memory.referrals[0].sellerIncentives = true;
+        memory.proposals[0].rentalCategoryId = "film";
+        const agenda = repo(memory);
+        const event = await agenda.create(eventInput("p1", "PRODUCTION", 1, 12, 18));
+        expect(event).not.toBeNull();
+        expect(memory.commissions).toHaveLength(1);
+        expect(memory.commissions[0]).toMatchObject({
+            rateBps: 1200, rateOrigin: "INCENTIVE", rentalCategoryId: "film",
+            incentiveVersionId: "version-1200", dueCents: 180000n,
+        });
+        memory.proposals[0].startDate = at(5, 12);
+        memory.proposals[0].endDate = at(5, 18);
+        await agenda.update({ dateEventId: event!.id, data: { startDate: at(5, 12), endDate: at(5, 18) } });
+        expect(memory.commissions).toHaveLength(1);
+        expect(memory.commissions[0]).toMatchObject({ status: "REVIEW", rateBps: 1200, dueCents: 180000n });
     });
 
     it("com a escrita desligada a agenda segue sem obrigação", async () => {

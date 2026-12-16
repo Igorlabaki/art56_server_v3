@@ -22,6 +22,7 @@ import type { PortalItem } from "../use-cases/partners/portal";
 import { SellerReportDateError } from "../use-cases/sellers/seller-report";
 import { InvalidSellerReportCursor, sellerReportQuerySchema } from "../use-cases/sellers/seller-report-tabs";
 import { OriginLimiter } from "../functions/public-surface-limit";
+import { InvalidSellerCommissionCursor, listSellerCommissions, SellerCommissionPage, sellerCommissionQuery } from "../use-cases/sellers/seller-commissions";
 
 const googleBody = z.object({ credential: z.string().min(1) });
 const venueBody = z.object({ selection: z.string().min(1), venueId: z.string().min(1) });
@@ -72,6 +73,8 @@ export function sellerAuthRoutes(
     limiter: OriginLimiter = sellerLoginLimiter,
     audience: string = process.env.GOOGLE_CLIENT_ID ?? "",
     notices: SellerNoticeStore = new PrismaSellerNoticeStore(prismaClient),
+    commissions: (scope: { partnershipId: string; venueId: string }, query: { limit?: number; cursor?: string }) => Promise<SellerCommissionPage> =
+        (scope, query) => listSellerCommissions(prismaClient, scope, query),
 ): Router {
     const router = Router();
     router.use((_req, res, next) => {
@@ -115,6 +118,20 @@ export function sellerAuthRoutes(
             const header = req.get("x-seller-session") ?? "";
             res.json(await readSellerPortal(store, header, { limit: query.limit, cursor: query.cursor }));
         } catch (error) {
+            writeError(res, error);
+        }
+    });
+
+    router.get("/commissions", async (req, res) => {
+        try {
+            const query = sellerCommissionQuery.parse(req.query);
+            const panel = await readSellerPanel(store, req.get("x-seller-session") ?? "");
+            res.json(await commissions({ partnershipId: panel.partnershipId, venueId: panel.venueId }, query));
+        } catch (error) {
+            if (error instanceof InvalidSellerCommissionCursor) {
+                res.status(400).json({ message: "Paginação inválida." });
+                return;
+            }
             writeError(res, error);
         }
     });
