@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyPermissionFunction } from "./apply";
+import { listVenueAccess } from "../venue-access/manage";
 
 type Membership = {
     id: string;
@@ -85,6 +86,43 @@ function member(id: string, userId: string, orgPermissions: string | null): Memb
 }
 
 describe("aplicar função", () => {
+    it.each([null, "admin"])("mostra na lista a função aplicada a um acesso com papel %s", async (role) => {
+        const store = memory();
+        const manager = member("manager-link", "gestor", "EDIT_ORG_PERMISSIONS");
+        const person = member("user-link", "pessoa", null);
+        store.memberships.push(manager, person);
+        store.access.push({
+            id: "manager-row", venueId: "house", userOrganizationId: manager.id,
+            permissions: "MANAGE_VENUE_ACCESS,VIEW_VENUE_INFO", role: null, accessRevision: 0,
+            userOrganization: manager,
+        }, {
+            id: "user-row", venueId: "house", userOrganizationId: person.id,
+            permissions: "VIEW_VENUE_INFO", role, accessRevision: 0,
+            userOrganization: person,
+        });
+        store.functions.push({ id: "fn-1", organizationId: "org", name: "Recepção", permissions: "VIEW_VENUE_INFO" });
+
+        await applyPermissionFunction(store.db, {
+            venueId: "house", userId: person.userId, actor: manager.userId, functionId: "fn-1", mode: "venue",
+            expectedRevision: '"user-row:0"',
+        });
+        const list = () => listVenueAccess(store.db, "house", manager.userId, { limit: 25 });
+        await expect(list()).resolves.toMatchObject({
+            venue: { organizationId: "org" },
+            canCreateFunctions: true,
+            canViewFunctions: true,
+            users: [
+                { userId: manager.userId, role: null, canEdit: false },
+                { userId: person.userId, role: "Recepção", canEdit: true, permissions: ["VIEW_VENUE_INFO"] },
+            ],
+        });
+
+        manager.userOrganizationPermission = { permissions: "VIEW_ORG_PERMISSIONS" };
+        await expect(list()).resolves.toMatchObject({ canCreateFunctions: false, canViewFunctions: true });
+        manager.userOrganizationPermission = null;
+        await expect(list()).resolves.toMatchObject({ canCreateFunctions: false, canViewFunctions: false });
+    });
+
     it("no modo organização o CSV fica igual às chaves da função", async () => {
         const store = memory();
         store.memberships.push(member("admin-link", "admin", "EDIT_ORG_PERMISSIONS"), member("user-link", "pessoa", null));

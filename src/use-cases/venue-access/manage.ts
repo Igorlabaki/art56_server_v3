@@ -1,8 +1,9 @@
 import { Prisma, PrismaClient } from "@prisma/client";
 import {
     allowedDelegation, EDIT_ORG_PERMISSIONS, insufficientVenuePermission, lockAccessOrganization,
-    MANAGE_VENUE_ACCESS, requireOrganizationRights, VenueAccessError, venueAccessNotFound,
+    MANAGE_VENUE_ACCESS, organizationRights, requireOrganizationRights, VenueAccessError, venueAccessNotFound,
     venueMembership, venuePermissions,
+    VIEW_ORG_PERMISSIONS,
 } from "./policy";
 
 const membershipView = {
@@ -36,6 +37,7 @@ function present(row: Row, actor: string) {
     return {
         userId: row.userOrganization.userId,
         name: row.userOrganization.user.username,
+        role: roleLabel(row.role) ?? null,
         permissions: [...venuePermissions(row.permissions)],
         revision: revision(row),
         canEdit: allowed,
@@ -66,9 +68,13 @@ export async function listVenueAccess(db: Prisma.TransactionClient, venueId: str
         include: rowInclude, orderBy: { id: "asc" }, take: page.limit + 1,
     });
     const items = rows.slice(0, page.limit);
+    const rights = await organizationRights(db, venue.organizationId, actor);
+    const canCreateFunctions = rights.has(EDIT_ORG_PERMISSIONS);
     return {
-        venue: { id: venue.id, name: venue.name },
+        venue: { id: venue.id, name: venue.name, organizationId: venue.organizationId },
         delegablePermissions,
+        canCreateFunctions,
+        canViewFunctions: canCreateFunctions || rights.has(VIEW_ORG_PERMISSIONS),
         users: items.map((row) => present(row, actor)),
         nextCursor: rows.length > page.limit ? items[items.length - 1].id : null,
     };
