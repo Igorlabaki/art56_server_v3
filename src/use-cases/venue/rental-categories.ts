@@ -66,6 +66,13 @@ function legacyRate(venue: Venue) {
     return venue.pricingModel === "TIERED" ? 0 : Math.round((venue[pricingRateField[venue.pricingModel]] ?? 0) * 100);
 }
 
+const pricingPatchKeys = ["unit", "stay", "proposalType", "rateCents", "minimumMinutes"] as const;
+
+export function categoryPatchChangesPricing(fields: object, weekdays?: readonly number[]) {
+    const record = fields as Record<string, unknown>;
+    return weekdays !== undefined || pricingPatchKeys.some((key) => record[key] !== undefined);
+}
+
 function validateCategory(category: Pick<VenueRentalCategory, "unit" | "stay" | "proposalType" | "rateCents" | "minimumMinutes">, linked: boolean) {
     if (linked) return;
     if (category.rateCents <= 0 || category.unit === "TIERED") {
@@ -205,7 +212,7 @@ export async function editRentalCategory(venueId: string, id: string, input: z.i
             throw conflict("Esse nome já existe no espaço.");
         }
         const linked = venue.legacyRentalCategoryId === id;
-        validateCategory({ ...current, ...fields }, linked);
+        if (categoryPatchChangesPricing(fields, days)) validateCategory({ ...current, ...fields }, linked);
         if (linked && (fields.unit !== undefined && fields.unit !== venue.pricingModel || fields.stay !== undefined && fields.stay !== venue.hasOvernightStay)) {
             throw new HttpBadRequestError("Altere a modalidade do preço atual nas configurações do espaço.");
         }

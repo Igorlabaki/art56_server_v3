@@ -4,7 +4,7 @@ import { HttpResourceNotFoundError } from "../../errors/errors-type/http-resourc
 import { rejectUnpublishedAnonymousRental } from "../proposal/rental-pricing";
 import { publicCategoriesAreChoosable, sellerCommissionSettings } from "../sellers/seller-incentives";
 import {
-    createRentalCategory, inheritedCategoryPublicEnabled, visiblePublicChoices,
+    categoryPatchChangesPricing, createRentalCategory, inheritedCategoryPublicEnabled, visiblePublicChoices,
 } from "./rental-categories";
 
 const migration = readFileSync("prisma/migrations/20261216145500_rental_category_public_enabled/migration.sql", "utf8");
@@ -36,6 +36,19 @@ describe("publicação por categoria", () => {
         expect(() => rejectUnpublishedAnonymousRental(null, "film", null)).toThrow(/Categoria disponível nao encontrado/);
         expect(() => rejectUnpublishedAnonymousRental("user", "film", { publicEnabled: false })).not.toThrow();
         expect(() => rejectUnpublishedAnonymousRental(null, undefined, { publicEnabled: false })).not.toThrow();
+    });
+
+    it("publicar a categoria não revalida preço, unidade, tipo, agenda nem duração", () => {
+        expect(categoryPatchChangesPricing({ publicEnabled: true })).toBe(false);
+        expect(categoryPatchChangesPricing({ name: "Filmagem" })).toBe(false);
+        expect(categoryPatchChangesPricing({})).toBe(false);
+        expect(categoryPatchChangesPricing({ rateCents: 1000 })).toBe(true);
+        expect(categoryPatchChangesPricing({ unit: "PER_HOUR" })).toBe(true);
+        expect(categoryPatchChangesPricing({ stay: true })).toBe(true);
+        expect(categoryPatchChangesPricing({ proposalType: "EVENT" })).toBe(true);
+        expect(categoryPatchChangesPricing({ minimumMinutes: 60 })).toBe(true);
+        expect(categoryPatchChangesPricing({ publicEnabled: true }, [1, 2, 3, 4])).toBe(true);
+        expect(categoryPatchChangesPricing({ publicEnabled: true, rateCents: 1000 })).toBe(true);
     });
 
     it("categoria nova não recebe publicEnabled no cadastro", () => {
