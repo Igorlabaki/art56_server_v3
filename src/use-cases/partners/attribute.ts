@@ -3,15 +3,16 @@ import { Prisma, PrismaClient, Proposal } from "@prisma/client";
 import { HttpBadRequestError } from "../../errors/errors-type/htttp-bad-request-error";
 import { HttpConflictError } from "../../errors/errors-type/htttp-conflict-error";
 import { partnerWritesEnabled } from "../../functions/partner-activation";
-import { PartnerLinkError, assertNoClientPii, partnerCodeDigest } from "../../functions/partner-link";
-import { CreateProposalInDbParams } from "../../repositories/interface/proposal-repository-interface";
+import { PartnerLinkError, assertNoClientPii, linkTreeCodePattern, partnerCodeDigest } from "../../functions/partner-link";
+import { LinkTreeReferralUnavailable } from "../../errors/errors-type/link-tree-referral-unavailable";
+import { CreateProposalInDbParams, ProposalAttributionInput } from "../../repositories/interface/proposal-repository-interface";
 import { recordSellerNotice } from "../sellers/seller-notice";
 
 const replayed = new WeakSet<object>();
-const armed = new WeakSet<object>();
 
 export interface ProposalOrigin {
     referralCode?: string;
+    linkTreeReferralCode?: string;
     keyHash: Buffer;
     requestHash: Buffer;
 }
@@ -35,17 +36,20 @@ export function markReplay<T extends object>(proposal: T): T {
     return proposal;
 }
 
-export function lockReferralOrigin<T extends { referralCode?: string; trafficSource: string }>(params: T): T {
-    if (!clean(params.referralCode)) return params;
+export function lockReferralOrigin<T extends { referralCode?: string; linkTreeReferralCode?: string; trafficSource: string }>(params: T): T {
+    if (!clean(params.referralCode) && !params.linkTreeReferralCode) return params;
     params.trafficSource = "SELLER";
     return params;
 }
 
-export function prepareAttribution(params: { referralCode?: string; submissionKey?: string }): void {
-    if (!partnerWritesEnabled()) return;
+export function prepareAttribution(params: { referralCode?: string; linkTreeReferralCode?: string; submissionKey?: string }): void {
+    if (params.linkTreeReferralCode && params.referralCode !== undefined) {
+        throw new HttpBadRequestError("Use apenas um código de indicação.");
+    }
+    if (!params.linkTreeReferralCode && !partnerWritesEnabled()) return;
     const code = clean(params.referralCode);
     const key = clean(params.submissionKey);
-    if (code && !key) throw new HttpBadRequestError("Informe a chave de envio.");
+    if ((code || params.linkTreeReferralCode) && !key) throw new HttpBadRequestError("Informe a chave de envio.");
     if (!key) return;
     Object.assign(params, { attributionRequestHash: requestDigest(params) });
 }
@@ -55,19 +59,23 @@ export async function attributionWanted(
     venueId: string,
     origin: ProposalOrigin,
 ): Promise<boolean> {
-    if (partnerWritesEnabled()) return true;
+    if (origin.linkTreeReferralCode || partnerWritesEnabled()) return true;
     if (!origin.referralCode) return false;
     return (await resolvePartnerSnapshot(db, venueId, origin.referralCode)) !== null;
 }
 
-export function readOrigin(params: CreateProposalInDbParams): ProposalOrigin | null {
+export function readOrigin(params: ProposalAttributionInput): ProposalOrigin | null {
     const code = clean(params.referralCode);
     const key = clean(params.submissionKey);
-    if (code && !key) throw new HttpBadRequestError("Informe a chave de envio.");
+    if (params.linkTreeReferralCode && params.referralCode !== undefined) {
+        throw new HttpBadRequestError("Use apenas um código de indicação.");
+    }
+    if ((code || params.linkTreeReferralCode) && !key) throw new HttpBadRequestError("Informe a chave de envio.");
     if (!key) return null;
     const stamped = params.attributionRequestHash;
     return {
         referralCode: code,
+        linkTreeReferralCode: params.linkTreeReferralCode,
         keyHash: createHash("sha256").update(key, "utf8").digest(),
         requestHash: Buffer.isBuffer(stamped) ? stamped : requestDigest(params),
     };
@@ -76,6 +84,7 @@ export function readOrigin(params: CreateProposalInDbParams): ProposalOrigin | n
 export function commercialParams(params: CreateProposalInDbParams): CreateProposalInDbParams {
     const copy: CreateProposalInDbParams = { ...params };
     delete copy.referralCode;
+    delete copy.linkTreeReferralCode;
     delete copy.submissionKey;
     delete copy.attributionRequestHash;
     return copy;
@@ -104,10 +113,11 @@ export async function saveSnapshot(
     proposalId: string,
     origin: ProposalOrigin,
     attributedAt: Date,
+    linkTreeSnapshot?: PartnerSnapshot,
 ): Promise<void> {
-    const snapshot = origin.referralCode
+    const snapshot = linkTreeSnapshot ?? (origin.referralCode
         ? await resolvePartnerSnapshot(db, venueId, origin.referralCode)
-        : null;
+        : null);
     if (snapshot) {
         const referral = await db.referral.create({
             data: {
@@ -159,8 +169,53 @@ export async function resolvePartnerSnapshot(
         where: { publicDigest: digest },
         include: { contact: { select: { name: true, type: true, venueId: true } } },
     });
-    if (!row || row.venueId !== venueId || !row.enabled || row.rateBps == null) return null;
-    if (!row.sellerManaged && !partnerWritesEnabled()) return null;
+    if (!row || (!row.sellerManaged && !partnerWritesEnabled())) return null;
+    return sellerReferralSnapshot(row, venueId);
+}
+
+export async function sellerLinkTreeEnabled(db: AttributionDb, venueId: string, lock = false): Promise<boolean> {
+    if (lock) {
+        const rows = await db.$queryRaw<{ venueId: string }[]>`
+            SELECT venueId FROM venue_seller_recruitment
+            WHERE venueId = ${venueId} AND linkTreeEnabled = TRUE
+            LOCK IN SHARE MODE
+        `;
+        return rows.length > 0;
+    }
+    const preferences = await db.venueSellerRecruitment.findUnique({
+        where: { venueId }, select: { linkTreeEnabled: true },
+    });
+    return preferences?.linkTreeEnabled === true;
+}
+
+export async function resolveLinkTreeSnapshot(
+    db: AttributionDb, venueId: string, code: string, lock = false,
+): Promise<PartnerSnapshot | null> {
+    if (!linkTreeCodePattern.test(code) || !await sellerLinkTreeEnabled(db, venueId, lock)) return null;
+    const digest = partnerCodeDigest(code);
+    if (lock) {
+        const rows = await db.$queryRaw<{ id: string }[]>`SELECT id FROM partnership WHERE linkTreeDigest = ${digest} AND venueId = ${venueId} FOR UPDATE`;
+        if (!rows.length) return null;
+    }
+    const row = await db.partnership.findUnique({
+        where: { linkTreeDigest: digest },
+        include: { contact: { select: { name: true, type: true, venueId: true } } },
+    });
+    return row?.sellerManaged && !row.revokedAt ? sellerReferralSnapshot(row, venueId) : null;
+}
+
+export async function requireLinkTreeSnapshot(db: AttributionDb, venueId: string, code: string): Promise<PartnerSnapshot> {
+    const snapshot = await resolveLinkTreeSnapshot(db, venueId, code, true);
+    if (!snapshot) throw new LinkTreeReferralUnavailable();
+    return snapshot;
+}
+
+type ReferralSeller = Pick<Prisma.PartnershipGetPayload<{
+    include: { contact: { select: { name: true; type: true; venueId: true } } };
+}>, "id" | "venueId" | "enabled" | "rateBps" | "sellerManaged" | "sellerName" | "version" | "contact" | "contactId">;
+
+export function sellerReferralSnapshot(row: ReferralSeller, venueId: string): PartnerSnapshot | null {
+    if (row.venueId !== venueId || !row.enabled || row.rateBps == null) return null;
     if (row.contact && (row.contact.venueId !== venueId || row.contact.type !== "SUPPLIER")) return null;
     if (row.contactId != null && !row.contact) return null;
     const partnerLabel = (row.sellerName ?? row.contact?.name ?? "").trim().slice(0, 120);
@@ -174,57 +229,8 @@ export async function resolvePartnerSnapshot(
     };
 }
 
-export function armAttributionReplay(
-    proposalRepository: object,
-    notificationRepository: object,
-    historyRepository: object,
-): void {
-    if (armed.has(proposalRepository)) return;
-    armed.add(proposalRepository);
-    const proposals = proposalRepository as {
-        createPerDay?: (params: CreateProposalInDbParams) => Promise<Proposal | null>;
-        createPerPerson?: (params: CreateProposalInDbParams) => Promise<Proposal | null>;
-    };
-    const notifications = notificationRepository as { create: (...args: any[]) => Promise<unknown> };
-    const histories = historyRepository as { create: (...args: any[]) => Promise<unknown> };
-    let skip = false;
-    const gate = (result: unknown) => {
-        skip = Boolean(result && typeof result === "object" && isAttributionReplay(result));
-    };
-    const watch = (fn: unknown) => {
-        const spy = fn as { mockImplementation?: (impl: (...args: any[]) => Promise<unknown>) => void; getMockImplementation?: () => ((...args: any[]) => Promise<unknown>) | undefined };
-        if (!spy || typeof spy.mockImplementation !== "function") return false;
-        const previous = spy.getMockImplementation?.()?.bind(spy) ?? (async () => undefined);
-        spy.mockImplementation(async (...args: any[]) => {
-            skip = false;
-            const result = await previous(...args);
-            gate(result);
-            return result;
-        });
-        return true;
-    };
-    if (typeof proposals.createPerDay === "function" && !watch(proposals.createPerDay)) {
-        const day = proposals.createPerDay.bind(proposals);
-        proposals.createPerDay = async (params) => {
-            skip = false;
-            const result = await day(params);
-            gate(result);
-            return result;
-        };
-    }
-    if (typeof proposals.createPerPerson === "function" && !watch(proposals.createPerPerson)) {
-        const person = proposals.createPerPerson.bind(proposals);
-        proposals.createPerPerson = async (params) => {
-            skip = false;
-            const result = await person(params);
-            gate(result);
-            return result;
-        };
-    }
-    const notify = notifications.create.bind(notifications);
-    const history = histories.create.bind(histories);
-    notifications.create = async (...args: any[]) => (skip ? null : notify(...args));
-    histories.create = async (...args: any[]) => (skip ? null : history(...args));
+export function attributionReplayResponse(proposal: Proposal) {
+    return { success: true, message: "Orçamento criado com sucesso", data: proposal, count: 1, type: "Proposal" };
 }
 
 function clean(value: unknown): string | undefined {

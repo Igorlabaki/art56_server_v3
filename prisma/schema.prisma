@@ -1361,6 +1361,9 @@ model Partnership {
   rateBps       Int?
   publicCode    String          @db.VarChar(64)
   publicDigest  Bytes           @unique @db.Binary(32)
+  linkTreeCode    String?       @db.VarChar(64)
+  linkTreeDigest  Bytes?        @unique @db.Binary(32)
+  linkTreeVersion Int           @default(0)
   secretHash    Bytes?          @unique @db.Binary(32)
   accessVersion Int             @default(0)
   version       Int             @default(0)
@@ -1434,6 +1437,7 @@ model VenueSellerRecruitment {
   acceptingApplications Boolean @default(false)
   shareMetrics         Boolean  @default(false)
   shareSellerMetrics   Boolean  @default(false)
+  linkTreeEnabled      Boolean  @default(false)
   eventTypes           String?  @db.VarChar(240)
   rentalRange          String?  @db.VarChar(120)
   version              Int      @default(0)

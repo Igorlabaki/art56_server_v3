@@ -27,7 +27,7 @@ import { GoalRepositoryInterface } from "../../../repositories/interface/goal-re
 import { UserVenuePermissionRepositoryInterface } from "../../../repositories/interface/user-venue-permission-repository-interface";
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
 import { authorizeRentalCreation, negotiatedRental, quoteRental, rejectUnpublishedAnonymousRental, rentalNights, rentalWrite, resolveRental } from "../rental-pricing";
-import { armAttributionReplay, lockReferralOrigin, prepareAttribution } from "../../partners/attribute";
+import { attributionReplayResponse, isAttributionReplay, lockReferralOrigin, prepareAttribution } from "../../partners/attribute";
 
 
 class CreateProposalPerDayUseCase {
@@ -46,7 +46,10 @@ class CreateProposalPerDayUseCase {
     async execute(params: CreateProposalPerDayRequestParamsSchema, authUserId: string | null = null, now = new Date()) {
         lockReferralOrigin(params);
         prepareAttribution(params);
-        armAttributionReplay(this.proposalRepository, this.notificationRepository, this.historyRepository);
+        if (params.linkTreeReferralCode) {
+            const replay = await this.proposalRepository.findLinkTreeReplay?.(params);
+            if (replay) return attributionReplayResponse(replay);
+        }
         let createProposalPerDayInDb: CreateProposalInDbParams;
 
         const { startDay, endDay, endHour, startHour, totalAmountInput, serviceIds, serviceHours, serviceCourtesy, guestNumber, userId, eventCategory, rentalCategoryId, ...fields } = params
@@ -105,6 +108,7 @@ class CreateProposalPerDayUseCase {
                 basePrice, totalAmount: manual || categoryAmounts.totalAmount, extraHoursQty: 0, extraHourPrice: 0,
             });
             if (!proposal) throw new Error("Erro na conexão com o banco de dados.");
+            if (isAttributionReplay(proposal)) return attributionReplayResponse(proposal);
             await this.notificationRepository.create({
                 venueId: venue.id, proposalId: proposal.id, type: "PROPOSAL",
                 content: `Novo orçamento de ${proposal.completeClientName}, para ${formatWallClockDateBr(startDate)}`,
@@ -139,6 +143,7 @@ class CreateProposalPerDayUseCase {
             if (!newProposal) {
                 throw Error("Erro na conexao com o banco de dados")
             }
+            if (isAttributionReplay(newProposal)) return attributionReplayResponse(newProposal);
 
             
 
@@ -242,6 +247,7 @@ class CreateProposalPerDayUseCase {
 
                 const newProposal = await this.proposalRepository.createPerPerson(createProposalPerPersonInDb);
                 if (!newProposal) throw Error("Erro na conexao com o banco de dados");
+                if (isAttributionReplay(newProposal)) return attributionReplayResponse(newProposal);
 
                 await this.notificationRepository.create({
                     venueId: params.venueId,
@@ -299,6 +305,7 @@ class CreateProposalPerDayUseCase {
 
             const newProposal = await this.proposalRepository.createPerDay(createProposalPerDayInDb);
             if (!newProposal) throw Error("Erro na conexão com o banco de dados");
+            if (isAttributionReplay(newProposal)) return attributionReplayResponse(newProposal);
 
             await this.notificationRepository.create({
                 venueId: params.venueId,
@@ -399,6 +406,7 @@ class CreateProposalPerDayUseCase {
                 if (!newProposal) {
                     throw Error("Erro na conexao com o banco de dados")
                 }
+                if (isAttributionReplay(newProposal)) return attributionReplayResponse(newProposal);
 
                 await this.notificationRepository.create({
                     venueId: params.venueId,
@@ -476,6 +484,7 @@ class CreateProposalPerDayUseCase {
             if (!newProposal) {
                 throw Error("Erro na conexao com o banco de dados")
             }
+            if (isAttributionReplay(newProposal)) return attributionReplayResponse(newProposal);
 
             await this.notificationRepository.create({
                 venueId: params.venueId,
@@ -548,6 +557,7 @@ class CreateProposalPerDayUseCase {
             if (!newProposal) {
                 throw Error("Erro na conexao com o banco de dados")
             }
+            if (isAttributionReplay(newProposal)) return attributionReplayResponse(newProposal);
 
             await this.notificationRepository.create({
                 venueId: params.venueId,

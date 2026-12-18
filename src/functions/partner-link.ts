@@ -28,6 +28,8 @@ export function partnerCodeDigest(raw: string): Buffer {
     return createHash("sha256").update(canonicalPartnerCode(raw), "utf8").digest();
 }
 
+export const linkTreeCodePattern = /^[A-Za-z0-9_-]{22}$/;
+
 export function assertNoClientPii(value: unknown): void {
     if (Array.isArray(value)) {
         value.forEach(assertNoClientPii);

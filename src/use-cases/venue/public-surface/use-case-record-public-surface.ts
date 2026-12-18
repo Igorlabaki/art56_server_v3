@@ -45,9 +45,10 @@ class RecordPublicSurfaceClickUseCase {
         private readonly surfaces: Pick<PublicSurfaceStore, "recordClick">,
         private readonly now: () => Date = () => new Date(),
         private readonly log: (message: string) => void = (message) => console.error(message),
+        private readonly referredBudgetHref?: (venue: { id: string; name: string }, code: string) => Promise<{ href: string; attributed: boolean }>,
     ) {}
 
-    async execute(venueKey: string, kind: string): Promise<ClickResult> {
+    async execute(venueKey: string, kind: string, linkTreeCode?: string): Promise<ClickResult> {
         if (!(VENUE_LINK_KINDS as readonly string[]).includes(kind)) return { status: "missing" };
         let href: string | undefined;
         try {
@@ -64,6 +65,11 @@ class RecordPublicSurfaceClickUseCase {
             await this.surfaces.recordClick({ venueId: venue.id, at: this.now(), kind: kind as VenueLinkKind });
         } catch {
             this.log("[public-surface] clique nao gravado");
+        }
+        if (kind === "BUDGET_FORM" && linkTreeCode && this.referredBudgetHref) {
+            const referred = await this.referredBudgetHref(venue, linkTreeCode);
+            console.info(JSON.stringify({ event: "seller_link_tree_click", result: referred.attributed ? "eligible" : "unavailable", venueId: venue.id }));
+            href = referred.href;
         }
         return { status: "redirect", href };
     }

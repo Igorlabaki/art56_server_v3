@@ -23,7 +23,7 @@ import { HttpForbiddenError } from "../../../errors/errors-type/http-forbidden-e
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
 import { NO_QUOTE_MESSAGE } from "../quote-proposal/use-case-quote-proposal";
 import { authorizeRentalCreation, negotiatedRental, quoteRental, rejectUnpublishedAnonymousRental, rentalUnit, rentalWrite, resolveRental } from "../rental-pricing";
-import { armAttributionReplay, lockReferralOrigin, prepareAttribution } from "../../partners/attribute";
+import { attributionReplayResponse, isAttributionReplay, lockReferralOrigin, prepareAttribution } from "../../partners/attribute";
 
 class CreateProposalPerPersonUseCase {
     constructor(
@@ -40,7 +40,10 @@ class CreateProposalPerPersonUseCase {
     async execute(params: CreateProposalPerPersonRequestParamsSchema, authUserId: string | null = null, now = new Date()) {
         lockReferralOrigin(params);
         prepareAttribution(params);
-        armAttributionReplay(this.proposalRepository, this.notificationRepository, this.historyRepository);
+        if (params.linkTreeReferralCode) {
+            const replay = await this.proposalRepository.findLinkTreeReplay?.(params);
+            if (replay) return attributionReplayResponse(replay);
+        }
         let createProposalPerPersonInDb: CreateProposalInDbParams;
         const { date, endHour, startHour, totalAmountInput, serviceIds, serviceHours, serviceCourtesy, guestNumber, userId, eventCategory, discountPercent, exemptGuestCount, halfGuestCount, extraHourCourtesyQuantity, extraHourPriceCents, negotiatedServicePrices, rentalCategoryId, ...fields } = params
         if (!authUserId && isPastEventDay(date, now)) throw new HttpBadRequestError(PAST_EVENT_DAY_MESSAGE);
@@ -110,6 +113,7 @@ class CreateProposalPerPersonUseCase {
             if (!newProposal) {
                 throw Error("Erro na conexao com o banco de dados")
             }
+            if (isAttributionReplay(newProposal)) return attributionReplayResponse(newProposal);
 
             const notificationContent = `Novo orcamento do(a) ${newProposal.completeClientName} de permuta, para data ${formatWallClockDateBr(newProposal.startDate)}`;
 
@@ -197,6 +201,7 @@ class CreateProposalPerPersonUseCase {
                 guestNumber: Number(guestNumber),
             });
             if (!newProposal) throw Error("Erro na conexao com o banco de dados");
+            if (isAttributionReplay(newProposal)) return attributionReplayResponse(newProposal);
 
             const notificationContent = `Novo orcamento de ${newProposal.completeClientName} no valor de ${new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL", minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(newProposal.totalAmount)}, para ${formatWallClockDateBr(newProposal.startDate)}`;
 
@@ -278,6 +283,7 @@ class CreateProposalPerPersonUseCase {
             if (!newProposal) {
                 throw Error("Erro na conexao com o banco de dados")
             }
+            if (isAttributionReplay(newProposal)) return attributionReplayResponse(newProposal);
 
             await this.notificationRepository.create({
                 venueId: params.venueId,

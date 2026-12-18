@@ -1,4 +1,5 @@
 import { PrismaClient } from "@prisma/client";
+import { sellerLinkTreeUrl } from "../../use-cases/sellers/seller-link-tree";
 import { partnerDigestEquals } from "../../functions/partner-credential";
 import { PrismaPortalStore } from "./partner-portal-in-prisma-repository";
 import { readSellerTab } from "./seller-reports-in-prisma-repository";
@@ -136,7 +137,8 @@ export class PrismaSellerAuthStore implements SellerAuthStore {
         const identity = await this.portal.findSellerIdentity(partnershipId);
         if (!identity) return null;
         try {
-            return await readManagedPortal(this.portal, identity, { limit, cursor });
+            const projection = await readManagedPortal(this.portal, identity, { limit, cursor });
+            return { ...projection, linkTreeUrl: await sellerLinkTreeUrl(this.prisma, partnershipId) };
         } catch (error) {
             if (error instanceof PortalError) return null;
             throw error;

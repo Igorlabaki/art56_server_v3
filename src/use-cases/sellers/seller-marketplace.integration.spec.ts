@@ -14,6 +14,12 @@ import { opaqueRef } from "../partners/portal";
 import { accountPartnership, loginSellerAccount, sellerAccountForSession } from "./seller-account";
 import { createSellerApplication, listApplicationNotices, replySellerApplication, sellerApplicationDetail } from "./seller-applications";
 import { discoverSellers, discoverVenues, sellerDiscoveryDetail, updateSellerPublication, updateVenuePublication, venueDiscoveryDetail } from "./seller-discovery";
+import { sellerLinkTreeUrl, sellerLinkTreeBudgetHref } from "./seller-link-tree";
+import { partnerPublicCode } from "../../functions/partner-credential";
+import { partnerCodeDigest } from "../../functions/partner-link";
+import { PrismaProposalRepository } from "../../repositories/in-prisma/proposal-in-prisma-repository";
+import { LinkTreeReferralUnavailable } from "../../errors/errors-type/link-tree-referral-unavailable";
+import { reconcileAgendaObligation } from "../partners/reconcile";
 
 const url = process.env.SELLER_MARKET_FIXTURE_URL;
 if (url) {
@@ -45,6 +51,82 @@ describe.skipIf(!url)("marketplace em banco descartável", () => {
         await updateVenuePublication(db, venue.id, house.id, { expectedVersion: 0, acceptingApplications: true, shareMetrics: true, shareSellerMetrics: true, eventTypes: "Casamento", rentalRange: "R$ 2 mil a R$ 3 mil" });
         return { login, venue, seller, house, identity };
     }
+
+    it("serializa envio e revogação e conserva a indicação já gravada", async () => {
+        const { venue, seller, house } = await fixture("link-tree");
+        const publicCode = partnerPublicCode();
+        const link = await db.partnership.create({
+            data: {
+                venueId: venue.id, sellerAccountId: seller.id, sellerManaged: true,
+                sellerName: "Vendedor Linktree", enabled: true, rateBps: 850,
+                publicCode, publicDigest: partnerCodeDigest(publicCode),
+            },
+        });
+        const change = (enabled: boolean, version: number) =>
+            updateVenuePublication(db, venue.id, house.id, {
+                expectedVersion: version, linkTreeEnabled: enabled, acceptingApplications: true,
+                shareMetrics: true, shareSellerMetrics: true, eventTypes: null, rentalRange: null,
+            });
+        const granted = await change(true, 1);
+        const [linkUrl, repeatedUrl] = await Promise.all([sellerLinkTreeUrl(db, link.id), sellerLinkTreeUrl(db, link.id)]);
+        expect(repeatedUrl).toBe(linkUrl);
+        const code = new URL(linkUrl!).searchParams.get("indicacaoLinktree")!;
+        expect(await sellerLinkTreeBudgetHref(db, venue, code)).toMatchObject({
+            attributed: true, href: expect.stringContaining(`/formulario?indicacaoLinktree=${code}`),
+        });
+
+        const quotes = new PrismaProposalRepository(db);
+        const submit = (submissionKey: string) => quotes.createPerDay({
+            venueId: venue.id, linkTreeReferralCode: code, submissionKey,
+            completeClientName: "Cliente Teste", whatsapp: "11999999999", email: null,
+            guestNumber: 10, startDate: new Date("2030-01-01T18:00:00Z"), endDate: new Date("2030-01-02T10:00:00Z"),
+            type: "EVENT", description: "Evento", knowsVenue: false, trafficSource: "OTHER",
+            basePrice: 1000, totalAmount: 1000, extraHoursQty: 0, extraHourPrice: 0, serviceIds: [],
+        });
+        const [first, replay] = await Promise.all([submit("linktree-duplicado"), submit("linktree-duplicado")]);
+        if (!first) throw new Error("Orçamento não foi criado.");
+        expect(replay?.id).toEqual(first?.id);
+        expect(await db.referral.count({ where: { proposalId: first.id, partnershipId: link.id } })).toBe(1);
+
+        const [revoked, racing] = await Promise.all([
+            change(false, granted.version),
+            submit("linktree-corrida").then((result) => ({ result }), (error: unknown) => ({ error })),
+        ]);
+        expect(revoked).toMatchObject({ linkTreeEnabled: false });
+        await expect(sellerLinkTreeUrl(db, link.id)).resolves.toBeNull();
+        if ("error" in racing) expect(racing.error).toBeInstanceOf(LinkTreeReferralUnavailable);
+        else {
+            if (!racing.result) throw new Error("Orçamento da corrida não foi criado.");
+            expect(await db.referral.count({ where: { proposalId: racing.result.id, partnershipId: link.id } })).toBe(1);
+        }
+        await expect(submit("linktree-depois")).rejects.toBeInstanceOf(LinkTreeReferralUnavailable);
+        await expect(submit("linktree-duplicado")).resolves.toMatchObject({ id: first?.id });
+        expect(await sellerLinkTreeBudgetHref(db, venue, code)).toMatchObject({
+            attributed: false, href: expect.stringMatching(/\/formulario$/),
+        });
+        await change(true, revoked.version);
+        await expect(sellerLinkTreeUrl(db, link.id)).resolves.toBe(linkUrl);
+
+        vi.stubEnv("PARTNER_ACCESS_ENABLED", "true");
+        vi.stubEnv("PARTNER_WRITES_ENABLED", "true");
+        try {
+            await db.$transaction(async (tx) => {
+                await tx.dateEvent.create({
+                    data: {
+                        title: "Reserva Linktree", venueId: venue.id, proposalId: first.id, type: "EVENT",
+                        startDate: first.startDate, endDate: first.endDate,
+                    },
+                });
+                const input = { venueId: venue.id, proposalId: first.id };
+                expect(await reconcileAgendaObligation(tx, input)).toMatchObject({ status: "DUE" });
+                expect(await reconcileAgendaObligation(tx, input)).toMatchObject({ status: "DUE" });
+            });
+            expect(await db.partnerCommission.findMany({ where: { referral: { proposalId: first.id } } }))
+                .toMatchObject([{ status: "DUE", rateBps: 850, dueCents: 8500n }]);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
 
     it("projeta a proposta recebida no feed com paginação e leitura por operador", async () => {
         const { venue, seller, house, identity } = await fixture("notification-feed");

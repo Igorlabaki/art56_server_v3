@@ -162,7 +162,7 @@ export function sellerAccountRoutes(db = prismaClient, verify: VerifySellerIdent
     router.get("/spaces/:venueId/link", space(async (_req, res, partnershipId) => {
         const result = await legacy.projection(partnershipId, 1);
         if (!result) throw sellerResourceMissing();
-        res.json({ venue: result.venue, publicCode: result.publicCode });
+        res.json({ venue: result.venue, publicCode: result.publicCode, linkTreeUrl: result.linkTreeUrl });
     }));
     router.get("/spaces/:venueId/reports", space(async (req, res, partnershipId, _name, sellerAccountId) => {
         const parsed = sellerReportQuerySchema.safeParse(req.query);

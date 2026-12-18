@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { linkTreeCodePattern } from "../../functions/partner-link";
 import { negotiatedPriceCents, negotiatedServicePrices } from "./negotiated-prices-schema";
 import { optionalProposalEmail } from "./proposal-email-schema";
 import { EVENT_CATEGORIES } from "../../functions/event-category";
@@ -34,6 +35,7 @@ export const createProposalPerPersonRequestParamsSchema = z.object({
     eventCategory: z.enum(EVENT_CATEGORIES).nullable().optional(),
     trafficSource: z.enum(["AIRBNB", "GOOGLE", "INSTAGRAM", "TIKTOK", "OTHER", "FRIEND", "FACEBOOK", "SELLER", "CHATGPT"]),
     referralCode: z.string().optional(),
+    linkTreeReferralCode: z.string().regex(linkTreeCodePattern).optional(),
     submissionKey: z.string().max(128).optional(),
 });
 

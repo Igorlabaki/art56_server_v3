@@ -79,6 +79,9 @@ describe("rotas publicas de coleta", () => {
             },
             () => new Date("2026-11-20T15:00:00.000Z"),
             (message) => logs.push(message),
+            async (_venue, code) => code === "seller-test"
+                ? { href: "https://casa.example/formulario?indicacaoLinktree=seller-test", attributed: true }
+                : { href: "https://casa.example/formulario", attributed: false },
         );
         mountPublicSurfaceCollection(
             app,
@@ -144,7 +147,24 @@ describe("rotas publicas de coleta", () => {
         expect(november.formOpens).toBe(1);
     });
 
+    it("encaminha indicação apenas no card de orçamento e rejeita query duplicada", async () => {
+        const get = (kind: string, query: string) =>
+            fetch(`${base}/links/AR756/go/${kind}?${query}`, { redirect: "manual" });
+        const referral = await get("BUDGET_FORM", "indicacaoLinktree=seller-test");
+        expect(referral.status).toBe(302);
+        expect(referral.headers.get("location")).toBe("https://casa.example/formulario?indicacaoLinktree=seller-test");
+        expect(referral.headers.get("cache-control")).toBe("no-store");
+        expect(referral.headers.get("referrer-policy")).toBe("no-referrer");
+        const duplicate = await get("BUDGET_FORM", "indicacaoLinktree=seller-test&indicacaoLinktree=seller-test");
+        expect(duplicate.headers.get("location")).not.toContain("indicacaoLinktree");
+        const expired = await get("BUDGET_FORM", "indicacaoLinktree=revogado");
+        expect(expired.headers.get("location")).not.toContain("indicacaoLinktree");
+        const email = await get("EMAIL", "indicacaoLinktree=seller-test");
+        expect(email.headers.get("location")).toBe("mailto:casa@example.com");
+    });
+
     it("redireciona o card visivel, responde 404 ao oculto e segue quando a gravacao falha", async () => {
+        const before = await store.summarize(summary());
         const page = await read.execute("AR756");
         const email = page.data.links.find((link) => link.kind === "EMAIL");
         const budget = page.data.links.find((link) => link.kind === "BUDGET_FORM");
@@ -176,8 +196,8 @@ describe("rotas publicas de coleta", () => {
         expect(logs.join(" ")).not.toContain("casa@example.com");
 
         const november = await store.summarize(summary());
-        expect(november.clicksByKind.EMAIL).toBe(1);
-        expect(november.clicksByKind.BUDGET_FORM).toBe(1);
+        expect(november.clicksByKind.EMAIL).toBe((before.clicksByKind.EMAIL ?? 0) + 1);
+        expect(november.clicksByKind.BUDGET_FORM).toBe((before.clicksByKind.BUDGET_FORM ?? 0) + 1);
         expect(november.clicksByKind.INSTAGRAM).toBeUndefined();
         expect(november.clicksByKind.WHATSAPP).toBeUndefined();
     });

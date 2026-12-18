@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PrismaProposalRepository } from "../../repositories/in-prisma/proposal-in-prisma-repository";
-import { CreateProposalInDbParams } from "../../repositories/interface/proposal-repository-interface";
+import { CreateProposalInDbParams, ProposalRepositoryInterface } from "../../repositories/interface/proposal-repository-interface";
 import { HttpConflictError } from "../../errors/errors-type/htttp-conflict-error";
 import { HttpUnavailableError } from "../../errors/errors-type/http-unavailable-error";
+import { LinkTreeReferralUnavailable } from "../../errors/errors-type/link-tree-referral-unavailable";
 import { partnerCodeDigest } from "../../functions/partner-link";
 import { CreateProposalPerDayUseCase } from "../proposal/create-proposal-per-day/use-case-create-proposal-per-day";
 import { createProposalPerDayRequestParamsSchema } from "../../zod/proposal/create-proposal-per-day-params-schema";
@@ -37,6 +38,7 @@ function memory() {
     const referrals: Array<Record<string, any>> = [];
     const submissions: Array<Record<string, any>> = [];
     const partnerships: Array<Record<string, any>> = [];
+    const linkTreeVenues = new Set<string>();
     let failLookup = false;
     let seq = 0;
     const snapshot = () => ({
@@ -50,10 +52,15 @@ function memory() {
         submissions.splice(0, submissions.length, ...saved.submissions);
     };
     const db = {
+        $queryRaw: async (_sql: TemplateStringsArray, digestOrVenueId: Buffer | string, venueId?: string) =>
+            typeof digestOrVenueId === "string"
+                ? linkTreeVenues.has(digestOrVenueId) ? [{ venueId: digestOrVenueId }] : []
+                : partnerships.filter((row) => row.venueId === venueId && sameBytes(row.linkTreeDigest, digestOrVenueId)),
         partnership: {
-            findUnique: async ({ where }: { where: { publicDigest?: Buffer } }) => {
+            findUnique: async ({ where }: { where: { publicDigest?: Buffer; linkTreeDigest?: Buffer } }) => {
                 if (failLookup) throw new Error("banco indisponivel");
-                return partnerships.find((row) => sameBytes(row.publicDigest, where.publicDigest)) ?? null;
+                return partnerships.find((row) =>
+                    sameBytes(row.publicDigest, where.publicDigest) || sameBytes(row.linkTreeDigest, where.linkTreeDigest)) ?? null;
             },
         },
         proposal: {
@@ -83,7 +90,7 @@ function memory() {
                 return data;
             },
         },
-        $transaction: async (run: (tx: typeof db) => Promise<unknown>) => {
+        $transaction: async (run: (tx: unknown) => Promise<unknown>) => {
             const saved = snapshot();
             try {
                 return await run(db);
@@ -99,6 +106,7 @@ function memory() {
         referrals,
         submissions,
         partnerships,
+        linkTreeVenues,
         setFailLookup(value: boolean) { failLookup = value; },
     };
 }
@@ -167,6 +175,40 @@ const legacyBody = {
 };
 
 describe("atribuicao na criacao", () => {
+    it.each(["createPerDay", "createPerPerson"] as const)(
+        "%s atribui Linktree, preserva o replay após revogar e recusa nova tentativa indicada",
+        async (create) => {
+            delete process.env.PARTNER_ACCESS_ENABLED;
+            delete process.env.PARTNER_WRITES_ENABLED;
+            const code = "Abcdefghijklmnopqrstu1";
+            const state = memory();
+            state.linkTreeVenues.add("Y");
+            const seller = {
+                ...partner({ venueId: "Y", code: "direto", enabled: true, rateBps: 800 }),
+                sellerManaged: true, linkTreeDigest: partnerCodeDigest(code) as Buffer | null,
+            };
+            state.partnerships.push(seller);
+            const repository = new PrismaProposalRepository(state.db as never);
+            const submit = (extra: Partial<CreateProposalInDbParams> = {}) => repository[create](proposal({
+                linkTreeReferralCode: code, submissionKey: "linktree-request", ...extra,
+            }));
+            await expect(submit({ venueId: "outra" })).rejects.toBeInstanceOf(LinkTreeReferralUnavailable);
+            expect(state.proposals).toHaveLength(0);
+            const first = await submit();
+            expect(first).toMatchObject({ trafficSource: "SELLER" });
+            expect(first).not.toHaveProperty("linkTreeReferralCode");
+            expect(state.referrals).toMatchObject([{ partnershipId: seller.id, rateBps: 800, sellerIncentives: true }]);
+            state.linkTreeVenues.delete("Y");
+            await expect(submit()).resolves.toMatchObject({ id: first?.id });
+            await expect(submit({ submissionKey: "outro-envio" })).rejects.toBeInstanceOf(LinkTreeReferralUnavailable);
+            await expect(submit({ referralCode: "direto" })).rejects.toMatchObject({ statusCode: 400 });
+            expect(state.proposals).toHaveLength(1);
+            expect(state.referrals).toHaveLength(1);
+            await expect(repository[create](proposal({ referralCode: "direto", submissionKey: "pedido-direto" })))
+                .resolves.toMatchObject({ trafficSource: "SELLER" });
+            expect(state.referrals).toHaveLength(2);
+        },
+    );
     it("atribui pedido ao vendedor independente sem flag de casa", async () => {
         delete process.env.PARTNER_ACCESS_ENABLED;
         delete process.env.PARTNER_WRITES_ENABLED;
@@ -298,7 +340,10 @@ describe("atribuicao na criacao", () => {
 describe("retorno da criacao por dia", () => {
     const now = new Date("2026-01-01T15:00:00.000Z");
 
-    function build(createPerDay: (params: CreateProposalInDbParams) => Promise<unknown>) {
+    function build(
+        createPerDay: (params: CreateProposalInDbParams) => Promise<unknown>,
+        findLinkTreeReplay?: ProposalRepositoryInterface["findLinkTreeReplay"],
+    ) {
         const notification = vi.fn(async () => ({ id: "n1" }));
         const history = vi.fn(async () => ({ id: "h1" }));
         const useCase = new CreateProposalPerDayUseCase(
@@ -308,7 +353,7 @@ describe("retorno da criacao por dia", () => {
             { getUserVenuePermission: vi.fn(async () => null) } as never,
             { listForQuote: vi.fn(async () => []) } as never,
             { create: history } as never,
-            { createPerDay } as never,
+            { createPerDay, findLinkTreeReplay } as never,
             { create: notification } as never,
         );
         return { useCase, notification, history };
@@ -326,6 +371,22 @@ describe("retorno da criacao por dia", () => {
         const { useCase, notification, history } = build(async () => stored);
         const response = await useCase.execute({ ...legacyBody, serviceIds: [] }, null, now);
         expect(response.data.id).toBe("proposal-1");
+        expect(notification).not.toHaveBeenCalled();
+        expect(history).not.toHaveBeenCalled();
+    });
+
+    it("retorna o orçamento já gravado quando a data que veio do Linktree já passou", async () => {
+        const createPerDay = vi.fn();
+        const findLinkTreeReplay = vi.fn().mockResolvedValue({ id: "proposal-linktree" });
+        const { useCase, notification, history } = build(createPerDay, findLinkTreeReplay);
+        const response = await useCase.execute({
+            ...legacyBody, linkTreeReferralCode: "Abcdefghijklmnopqrstu1", submissionKey: "envio-anterior",
+        }, null, new Date("2026-07-01T15:00:00.000Z"));
+        expect(response.data.id).toBe("proposal-linktree");
+        expect(findLinkTreeReplay).toHaveBeenCalledWith(expect.objectContaining({
+            submissionKey: "envio-anterior", trafficSource: "SELLER", attributionRequestHash: expect.any(Buffer),
+        }));
+        expect(createPerDay).not.toHaveBeenCalled();
         expect(notification).not.toHaveBeenCalled();
         expect(history).not.toHaveBeenCalled();
     });

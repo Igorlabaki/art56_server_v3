@@ -1,7 +1,7 @@
 import { Prisma, PrismaClient, Proposal } from "@prisma/client"
 import { AdsReportProposalRow, EventOriginReportRow, EventProfileReportRow, LeadTimeReportRow, ListProposalDbQuery, ProposalListDailyBucket, ProposalListRow, ProposalReferralRead, ProposalWindowQuery, ReportProposalWhere, ServiceAdherenceReportRow, VisitStudyComparisonQuery, VisitStudyComparisonRow, VisitStudyLinkedQuery, VisitStudyLinkedRow } from "../interface/proposal-repository-interface";
 import { UpdateProposalInDbParam } from "../../zod/proposal/update-proposal-in-db-params-schema";
-import { CreateProposalInDbParams, ImageChoiceUpdate, MonthlyRevenueAnalysisParams, MonthProposalDataCount, ProposalPresentationRecord, ProposalRepositoryInterface, ProposalWithRelations, TrafegoCountResponse, TrafficSourceTypes, UpdateProposalServices, VenueImagesForChoice, VenueImagesForReorder } from "../interface/proposal-repository-interface"
+import { CreateProposalInDbParams, ImageChoiceUpdate, MonthlyRevenueAnalysisParams, MonthProposalDataCount, ProposalAttributionInput, ProposalPresentationRecord, ProposalRepositoryInterface, ProposalWithRelations, TrafegoCountResponse, TrafficSourceTypes, UpdateProposalServices, VenueImagesForChoice, VenueImagesForReorder } from "../interface/proposal-repository-interface"
 import { GetTrafficCountVenueDbSchema } from "../../zod/venue/get-venue-traffic-count-db-schema";
 import { GetVenueAnalysisByMonthDbSchema } from "../../zod/venue/get-venue-analysis-by-month-db-schema";
 import { UpdatePersonalInfoProposalSchema } from "../../zod/proposal/update-personal-info-proposal-params-schema";
@@ -19,7 +19,8 @@ import { HttpBadRequestError } from "../../errors/errors-type/htttp-bad-request-
 import { HttpConflictError } from "../../errors/errors-type/htttp-conflict-error";
 import { HttpUnavailableError } from "../../errors/errors-type/http-unavailable-error";
 import { trafficSourceCounts } from "../../functions/traffic-source-counts";
-import { attributionWanted, commercialParams, loadReplay, lockReferralOrigin, readOrigin, saveSnapshot } from "../../use-cases/partners/attribute";
+import { attributionWanted, commercialParams, isAttributionReplay, loadReplay, lockReferralOrigin, readOrigin, requireLinkTreeSnapshot, saveSnapshot } from "../../use-cases/partners/attribute";
+import { LinkTreeReferralUnavailable } from "../../errors/errors-type/link-tree-referral-unavailable";
 import { partnerWritesEnabled } from "../../functions/partner-activation";
 import { assertProposalHistoryKept, protectClosedCommission } from "../../use-cases/partners/protect";
 
@@ -111,6 +112,19 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
     }));
   }
 
+  async findLinkTreeReplay(params: ProposalAttributionInput): Promise<Proposal | null> {
+    if (!params.linkTreeReferralCode) return null;
+    const origin = readOrigin(params);
+    if (!origin) return null;
+    try {
+      const replay = await loadReplay(this.prisma, params.venueId, origin);
+      return replay.kind === "hit" ? replay.proposal : null;
+    } catch (error) {
+      if (error instanceof HttpConflictError) throw error;
+      throw new HttpUnavailableError("Não foi possível verificar o envio. Tente novamente.");
+    }
+  }
+
   private async persistProposal(
     params: CreateProposalInDbParams,
     write: (db: PrismaClient | Prisma.TransactionClient, publicCode: string) => Promise<Proposal>,
@@ -120,23 +134,44 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
       return createWithUniquePublicCode((publicCode) => write(this.prisma, publicCode));
     }
     try {
-      const early = await loadReplay(this.prisma, params.venueId, origin);
-      if (early.kind === "hit") return early.proposal;
-      return await createWithUniquePublicCode((publicCode) => this.prisma.$transaction(async (tx) => {
+      if (!origin.linkTreeReferralCode) {
+        const early = await loadReplay(this.prisma, params.venueId, origin);
+        if (early.kind === "hit") return early.proposal;
+      }
+      const saved = await createWithUniquePublicCode((publicCode) => this.prisma.$transaction(async (tx) => {
         const again = await loadReplay(tx, params.venueId, origin);
         if (again.kind === "hit") return again.proposal;
+        const snapshot = origin.linkTreeReferralCode
+          ? await requireLinkTreeSnapshot(tx, params.venueId, origin.linkTreeReferralCode)
+          : undefined;
+        if (snapshot) {
+          const concurrent = await loadReplay(tx, params.venueId, origin);
+          if (concurrent.kind === "hit") return concurrent.proposal;
+        }
         const proposal = await write(tx, publicCode);
-        await saveSnapshot(tx, params.venueId, proposal.id, origin, new Date());
+        await saveSnapshot(tx, params.venueId, proposal.id, origin, new Date(), snapshot);
         return proposal;
-      }));
+      }, origin.linkTreeReferralCode ? { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted } : undefined));
+      if (origin.linkTreeReferralCode && !isAttributionReplay(saved)) {
+        console.info(JSON.stringify({ event: "seller_link_tree_submission", result: "created", venueId: params.venueId }));
+      }
+      return saved;
     } catch (error) {
       if (
         error instanceof HttpConflictError ||
         error instanceof HttpUnavailableError ||
         error instanceof HttpBadRequestError
       ) throw error;
-      const recovered = await loadReplay(this.prisma, params.venueId, origin).catch(() => null);
+      const recovered = await loadReplay(this.prisma, params.venueId, origin).catch((replayError: unknown) => {
+        if (replayError instanceof HttpConflictError) throw replayError;
+        return null;
+      });
       if (recovered?.kind === "hit") return recovered.proposal;
+      if (origin.linkTreeReferralCode) {
+        const result = error instanceof LinkTreeReferralUnavailable ? "unavailable" : "failed";
+        console.info(JSON.stringify({ event: "seller_link_tree_submission", result, venueId: params.venueId }));
+      }
+      if (error instanceof LinkTreeReferralUnavailable) throw error;
       throw new HttpUnavailableError("Nao foi possivel gravar o orcamento. Envie de novo.");
     }
   }

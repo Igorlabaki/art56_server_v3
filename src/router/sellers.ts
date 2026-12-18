@@ -23,6 +23,7 @@ import {
     sellerIncentiveBody, setSellerCategoryRate,
 } from "../use-cases/sellers/seller-incentives";
 import prisma from "../services/prisma-client";
+import { auditSellerLinkTree, lockSellerLinkTree } from "../use-cases/sellers/seller-link-tree";
 
 const sellerSelect = {
     id: true,
@@ -286,9 +287,10 @@ sellerRoutes.patch("/:sellerId", sellerAccess("manage", { mutation: true }), asy
         assertPartnerRate(true, input.rateBps);
         const row = await prisma.$transaction(async (tx) => {
             await tx.$queryRaw`SELECT id FROM venue WHERE id = ${venueId} FOR UPDATE`;
+            await lockSellerLinkTree(tx, venueId, id);
             const existing = await tx.partnership.findFirst({
                 where: { id, venueId },
-                select: { ...sellerSelect, sellerAccountId: true, sellerActivatedAt: true, sellerManaged: true },
+                select: { ...sellerSelect, sellerAccountId: true, sellerActivatedAt: true, sellerManaged: true, linkTreeCode: true },
             });
             if (!existing) throw new PartnerAccessError("NOT_FOUND", "SELLER_NOT_FOUND", "Vendedor", "Vendedor indisponível.");
             if (existing.sellerAccountId && (existing.rateBps !== input.rateBps || (!existing.enabled && input.enabled))) {
@@ -304,6 +306,7 @@ sellerRoutes.patch("/:sellerId", sellerAccess("manage", { mutation: true }), asy
             assertSellerActivationEmail(input.enabled && !existing.enabled, input.email);
             await assertSupplier(tx, venueId, input.partnerContactId);
             const disabled = existing.enabled && !input.enabled;
+            const revokeLinkTree = disabled && existing.linkTreeCode !== null;
             const now = new Date();
             let activatedAt: Date | null = existing.sellerActivatedAt;
             if (input.enabled && !activatedAt) {
@@ -318,9 +321,12 @@ sellerRoutes.patch("/:sellerId", sellerAccess("manage", { mutation: true }), asy
                     sellerActivatedAt: activatedAt ?? undefined,
                     version: { increment: 1 },
                     ...(disabled ? { revokedAt: now, accessVersion: { increment: 1 }, secretHash: null } : {}),
+                    ...(input.enabled && !existing.enabled ? { revokedAt: null } : {}),
+                    ...(revokeLinkTree ? { linkTreeCode: null, linkTreeDigest: null, linkTreeVersion: { increment: 1 } } : {}),
                 },
             });
             if (result.count !== 1) throw new PartnerAccessError("CONFLICT", "STALE_VERSION", "Vendedor", "Atualize a ficha e tente de novo.");
+            if (revokeLinkTree) await auditSellerLinkTree(tx, venueId, id, actor(req), false);
             if (disabled) {
                 await tx.portalSession.updateMany({ where: { venueId, partnershipId: id, revokedAt: null }, data: { revokedAt: now } });
                 await tx.sellerSession.updateMany({ where: { partnershipId: id, revokedAt: null }, data: { revokedAt: now } });

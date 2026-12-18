@@ -32,6 +32,7 @@ export const venuePublication = z.object({
     acceptingApplications: z.boolean(),
     shareMetrics: z.boolean(),
     shareSellerMetrics: z.boolean(),
+    linkTreeEnabled: z.boolean().optional(),
     eventTypes: z.string().trim().max(240).nullable(),
     rentalRange: z.string().trim().max(120).nullable(),
 });
@@ -89,7 +90,8 @@ export async function updateSellerPublication(db: PrismaClient, accountId: strin
 
 export async function readVenuePublication(db: PrismaClient, venueId: string) {
     return await db.venueSellerRecruitment.findUnique({ where: { venueId } }) ?? {
-        venueId, version: 0, acceptingApplications: false, shareMetrics: false, shareSellerMetrics: false, eventTypes: null, rentalRange: null,
+        venueId, version: 0, acceptingApplications: false, shareMetrics: false, shareSellerMetrics: false,
+        linkTreeEnabled: false, eventTypes: null, rentalRange: null,
     };
 }
 export async function updateVenuePublication(db: PrismaClient, venueId: string, userId: string, input: z.infer<typeof venuePublication>) {
@@ -104,7 +106,7 @@ export async function updateVenuePublication(db: PrismaClient, venueId: string, 
         await tx.sellerDiscoveryEvent.create({
             data: { actorKind: "VENUE", actorId: userId, profileId: venueId, version: expectedVersion + 1, published: config.acceptingApplications },
         });
-        return { venueId, ...config, version: expectedVersion + 1 };
+        return tx.venueSellerRecruitment.findUniqueOrThrow({ where: { venueId } });
     });
 }
 

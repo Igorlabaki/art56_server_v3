@@ -48,9 +48,11 @@ class RecordPublicSurfaceClickController {
         try {
             const { venueId } = getVenuePresentationParamSchema.parse(req.params);
             const kind = typeof req.params.kind === "string" ? req.params.kind : "";
-            const result = await this.useCase.execute(venueId, kind);
-            if (result.status === "missing") return resp.status(404).end();
+            const code = req.query.indicacaoLinktree;
+            const result = await this.useCase.execute(venueId, kind, typeof code === "string" ? code : undefined);
             resp.set("Cache-Control", "no-store");
+            resp.set("Referrer-Policy", "no-referrer");
+            if (result.status === "missing") return resp.status(404).end();
             return resp.redirect(302, result.href);
         } catch (error) {
             const errorResponse = handleErrors(error);

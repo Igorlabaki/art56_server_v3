@@ -10,8 +10,12 @@ import { HttpInvalidCredentialsError } from "./errors-type/http-invalid-credenti
 import { HttpForbiddenError } from "./errors-type/http-forbidden-error";
 import { HttpUnavailableError } from "./errors-type/http-unavailable-error";
 import { PrismaClientKnownRequestError, PrismaClientValidationError } from "@prisma/client/runtime/library";
+import { LinkTreeReferralUnavailable } from "./errors-type/link-tree-referral-unavailable";
 
 export const handleErrors = (error: any) => {
+    if (error instanceof LinkTreeReferralUnavailable) {
+        return { statusCode: 409, body: { code: "LINK_TREE_REFERRAL_UNAVAILABLE", message: error.message } };
+    }
     // Verificar se o erro é uma das instâncias específicas
     if (
         error instanceof HttpTokenError ||

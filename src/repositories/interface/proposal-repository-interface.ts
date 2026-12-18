@@ -37,6 +37,7 @@ export interface CreateProposalInDbParams {
   extraHourPrice: number
   trafficSource: TrafficSource
   referralCode?: string
+  linkTreeReferralCode?: string
   submissionKey?: string
   attributionRequestHash?: Buffer
 }
@@ -313,6 +314,9 @@ export interface AdsReportProposalRow {
   totalAmount: number;
 }
 
+export type ProposalAttributionInput = Pick<CreateProposalInDbParams,
+  "venueId" | "referralCode" | "linkTreeReferralCode" | "submissionKey" | "attributionRequestHash">;
+
 export interface ProposalRepositoryInterface {
   delete: (params: string) => Promise<Proposal | null>
   getById: (params: string) => Promise<ProposalWithRelations | null>
@@ -324,6 +328,7 @@ export interface ProposalRepositoryInterface {
   update: (params: UpdateProposalInDbParam) => Promise<Proposal | null> 
   updateServices: (params: UpdateProposalServices) => Promise<Proposal | null> 
   createPerDay: (params: CreateProposalInDbParams) => Promise<Proposal | null>
+  findLinkTreeReplay?: (params: ProposalAttributionInput) => Promise<Proposal | null>
   createPerPerson: (params: CreateProposalInDbParams) => Promise<Proposal | null>
   analysisByMonth: (params: GetVenueAnalysisByMonthDbSchema) => Promise<Proposal[] | null>
   revenueYearsProposals: (venueId: string) => Promise<{ years: number[]; proposals: MonthlyAverageProposal[] }>

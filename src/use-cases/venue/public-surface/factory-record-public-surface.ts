@@ -4,6 +4,7 @@ import { PrismaVenueLinkRepository } from "../../../repositories/in-prisma/venue
 import { PrismaVenueSiteEditPermission } from "../../../repositories/in-prisma/venue-site-edit-permission-in-prisma";
 import prismaClient from "../../../services/prisma-client";
 import { publicSurfaceViewLimiter } from "../../../functions/public-surface-limit";
+import { sellerLinkTreeBudgetHref } from "../../sellers/seller-link-tree";
 import { GetVenueLinksUseCase } from "../venue-links/use-case-venue-links";
 import { RecordPublicSurfaceClickController, RecordPublicSurfaceViewController } from "./controller-record-public-surface";
 import { RecordPublicSurfaceClickUseCase, RecordPublicSurfaceViewUseCase } from "./use-case-record-public-surface";
@@ -21,5 +22,8 @@ export const recordPublicSurfaceClickFactory = () => {
     const permission = new PrismaVenueSiteEditPermission(prismaClient);
     const read = new GetVenueLinksUseCase(links, permission, new PrismaVenueDomainRepository(prismaClient));
     const surfaces = new PrismaPublicSurfaceStore(prismaClient);
-    return new RecordPublicSurfaceClickController(new RecordPublicSurfaceClickUseCase(read, links, surfaces));
+    return new RecordPublicSurfaceClickController(new RecordPublicSurfaceClickUseCase(
+        read, links, surfaces, undefined, undefined,
+        (venue, code) => sellerLinkTreeBudgetHref(prismaClient, venue, code),
+    ));
 };
