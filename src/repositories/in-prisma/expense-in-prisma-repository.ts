@@ -1,6 +1,6 @@
 import { detach, lockExpense } from "../../use-cases/tasks/links"
 import { HttpBadRequestError } from "../../errors/errors-type/htttp-bad-request-error"
-import { PrismaClient, Expense } from "@prisma/client"
+import { Prisma, PrismaClient, Expense } from "@prisma/client"
 import { CreateExpenseRequestParams } from "../../zod/expense/create-expense-params-schema"
 import { ExpenseRepositoryInterface } from "../interface/expense-repository-interface"
 import { UpdateExpenseRequestParams } from "../../zod/expense/update-expense-params-schema"
@@ -8,8 +8,35 @@ import { ListExpenseRequestQuerySchema } from "../../zod/expense/list-expense-qu
 import { AnalysisExpenseRequestParamSchema } from "../../zod/expense/analysis-expense-param-schema"
 import { reportYearRange } from "../../functions/report-year-range"
 import { AdsExpenseRow } from "../../functions/report-ads"
+import { auditRequestActorId, proposalAuditRequested } from "../../use-cases/venue-audit/proposal-audit"
+import { appendVenueAudit, type AuditChange, venueAuditEnabled } from "../../use-cases/venue-audit/store"
 
-
+async function auditExpense(tx: Prisma.TransactionClient, before: Expense | null, after: Expense | null) {
+  const actorId = auditRequestActorId();
+  const expense = after ?? before;
+  if (!actorId || !expense || !venueAuditEnabled(expense.venueId)) return;
+  const snapshot = (row: Expense | null) => ({
+    amountCents: row ? Math.round(row.amount * 100) : null,
+    expenseDate: row?.paymentDate?.toISOString() ?? null,
+    expenseCategory: row?.category ?? null,
+    expenseType: row?.type ?? null,
+    recurring: row?.recurring ?? null,
+    trafficSource: row?.trafficSource ?? null,
+  });
+  const previous = snapshot(before);
+  const next = snapshot(after);
+  const changes: AuditChange[] = (Object.keys(next) as Array<keyof typeof next>)
+    .filter((field) => previous[field] !== next[field])
+    .map((field) => ({ field, before: previous[field], after: next[field] }));
+  if (before && after && before.name !== after.name) changes.push({ field: "nameChanged", before: null, after: true });
+  if (before && after && before.description !== after.description) changes.push({ field: "descriptionChanged", before: null, after: true });
+  if (!changes.length) return;
+  await appendVenueAudit(tx, {
+    venueId: expense.venueId, actorId, category: "EXPENSES", origin: "PANEL",
+    action: !before ? "EXPENSE_CREATED" : !after ? "EXPENSE_DELETED" : "EXPENSE_UPDATED",
+    resourceType: "EXPENSE", resourceId: expense.id, changes,
+  });
+}
 
 export class PrismaExpenseRepository implements ExpenseRepositoryInterface {
 
@@ -17,14 +44,20 @@ export class PrismaExpenseRepository implements ExpenseRepositoryInterface {
   
     async create (params: CreateExpenseRequestParams): Promise<Expense | null> {
       const {paymentDate, ...rest} = params;
-      return await this.prisma.expense.create({
+      const write = (db: Prisma.TransactionClient) => db.expense.create({
         data:{
           ...(paymentDate && {
             paymentDate
           }),
           ...rest,
         },
-      })
+      });
+      if (!proposalAuditRequested() || !venueAuditEnabled(rest.venueId)) return write(this.prisma);
+      return this.prisma.$transaction(async (tx) => {
+        const saved = await write(tx);
+        await auditExpense(tx, null, saved);
+        return saved;
+      });
     }
   
    async update (reference: UpdateExpenseRequestParams): Promise<Expense  | null> {
@@ -37,7 +70,10 @@ export class PrismaExpenseRepository implements ExpenseRepositoryInterface {
         if(linked && (data.recurring || paymentDate==="" || (data.amount!==undefined && data.amount<=0))){
           throw new HttpBadRequestError("Despesa vinculada a uma tarefa. Mantenha valor positivo, data e pagamento avulso ou desvincule primeiro.")
         }
-        return tx.expense.update({where:{id:reference.expenseId},data:{...rest,...(paymentDate?{paymentDate}:{})}})
+        const before = proposalAuditRequested() ? await tx.expense.findUnique({ where: { id: reference.expenseId } }) : null;
+        const saved = await tx.expense.update({where:{id:reference.expenseId},data:{...rest,...(paymentDate?{paymentDate}:{})}})
+        if (before) await auditExpense(tx, before, saved);
+        return saved;
       },{isolationLevel:"ReadCommitted"})
     }
 
@@ -71,7 +107,9 @@ export class PrismaExpenseRepository implements ExpenseRepositoryInterface {
       return this.prisma.$transaction(async tx=>{
         await lockExpense(tx,reference)
         await detach(tx,reference,this.actor)
-        return tx.expense.delete({where:{id:reference}})
+        const deleted = await tx.expense.delete({where:{id:reference}})
+        await auditExpense(tx, deleted, null);
+        return deleted;
       },{isolationLevel:"ReadCommitted"})
     }
 

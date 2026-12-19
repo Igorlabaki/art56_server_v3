@@ -23,6 +23,8 @@ import { attributionWanted, commercialParams, isAttributionReplay, loadReplay, l
 import { LinkTreeReferralUnavailable } from "../../errors/errors-type/link-tree-referral-unavailable";
 import { partnerWritesEnabled } from "../../functions/partner-activation";
 import { assertProposalHistoryKept, protectClosedCommission } from "../../use-cases/partners/protect";
+import { lockProposalAuditSnapshot, proposalAuditRequested, recordProposalAudit } from "../../use-cases/venue-audit/proposal-audit";
+import { venueAuditEnabled } from "../../use-cases/venue-audit/store";
 
 const LIST_SECRET_KEYS = ["rateBps", "secretHash", "partnerLabel", "secret", "publicDigest"] as const;
 
@@ -130,7 +132,13 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
     write: (db: PrismaClient | Prisma.TransactionClient, publicCode: string) => Promise<Proposal>,
   ): Promise<Proposal | null> {
     const origin = readOrigin(params);
+    const audit = proposalAuditRequested() && venueAuditEnabled(params.venueId);
     if (!origin || !(await attributionWanted(this.prisma, params.venueId, origin))) {
+      if (audit) return createWithUniquePublicCode((publicCode) => this.prisma.$transaction(async (tx) => {
+        const proposal = await write(tx, publicCode);
+        await recordProposalAudit(tx, "PROPOSAL_CREATED", proposal, null);
+        return proposal;
+      }));
       return createWithUniquePublicCode((publicCode) => write(this.prisma, publicCode));
     }
     try {
@@ -150,6 +158,7 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
         }
         const proposal = await write(tx, publicCode);
         await saveSnapshot(tx, params.venueId, proposal.id, origin, new Date(), snapshot);
+        if (audit) await recordProposalAudit(tx, "PROPOSAL_CREATED", proposal, null);
         return proposal;
       }, origin.linkTreeReferralCode ? { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted } : undefined));
       if (origin.linkTreeReferralCode && !isAttributionReplay(saved)) {
@@ -221,10 +230,15 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
     patch: Parameters<typeof protectClosedCommission>[2],
     write: (db: Prisma.TransactionClient | PrismaClient) => Promise<Proposal | null>,
   ): Promise<Proposal | null> {
-    if (!partnerWritesEnabled()) return write(this.prisma);
+    const protect = partnerWritesEnabled();
+    const audit = proposalAuditRequested();
+    if (!protect && !audit) return write(this.prisma);
     return this.prisma.$transaction(async (tx) => {
-      await protectClosedCommission(tx, proposalId, patch);
-      return write(tx);
+      if (protect) await protectClosedCommission(tx, proposalId, patch);
+      const before = audit ? await lockProposalAuditSnapshot(tx, proposalId) : null;
+      const saved = await write(tx);
+      if (before) await recordProposalAudit(tx, "PROPOSAL_UPDATED", saved, before);
+      return saved;
     });
   }
 
@@ -265,7 +279,7 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
         },
       })
     }
-    if (write.kind === "preserve" || !partnerWritesEnabled()) return run(this.prisma);
+    if (write.kind === "preserve") return run(this.prisma);
     return this.withCommissionGuard(id, { servicesChanged: true }, run)
   }
 
@@ -628,12 +642,17 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
   }
 
   async delete(reference: string): Promise<Proposal | null> {
-    if (!partnerWritesEnabled()) {
+    const protect = partnerWritesEnabled();
+    const audit = proposalAuditRequested();
+    if (!protect && !audit) {
       return this.prisma.proposal.delete({ where: { id: reference } });
     }
     return this.prisma.$transaction(async (tx) => {
-      await assertProposalHistoryKept(tx, reference);
-      return tx.proposal.delete({ where: { id: reference } });
+      if (protect) await assertProposalHistoryKept(tx, reference);
+      const before = audit ? await lockProposalAuditSnapshot(tx, reference) : null;
+      const deleted = await tx.proposal.delete({ where: { id: reference } });
+      if (before) await recordProposalAudit(tx, "PROPOSAL_DELETED", deleted, before);
+      return deleted;
     });
   }
 

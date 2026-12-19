@@ -8,6 +8,8 @@ import {
     VenueDomainVenue,
 } from "../interface/venue-domain-repository-interface";
 import { VenueDomainChallenge } from "../../use-cases/venue/venue-domain/venue-domain-registrar";
+import { auditRequestActorId, proposalAuditRequested } from "../../use-cases/venue-audit/proposal-audit";
+import { appendVenueAudit, venueAuditEnabled } from "../../use-cases/venue-audit/store";
 
 function mapRow(row: {
     id: string;
@@ -69,14 +71,32 @@ export class PrismaVenueDomainRepository implements VenueDomainRepository {
             verificationName: challenge?.name ?? null,
             verificationValue: challenge?.value ?? null,
         };
-        try {
-            const pending = await this.prisma.venueDomain.findFirst({
+        const write = async (db: Prisma.TransactionClient, actorId?: string) => {
+            const pending = await db.venueDomain.findFirst({
                 where: { venueId, status: "PENDING" },
             });
             const saved = pending
-                ? await this.prisma.venueDomain.update({ where: { id: pending.id }, data })
-                : await this.prisma.venueDomain.create({ data: { venueId, ...data } });
+                ? await db.venueDomain.update({ where: { id: pending.id }, data })
+                : await db.venueDomain.create({ data: { venueId, ...data } });
+            if (actorId && pending?.hostname !== saved.hostname) {
+                await appendVenueAudit(db, {
+                    venueId, actorId, category: "CHANNELS", origin: "PANEL", action: "DOMAIN_CONFIGURED",
+                    resourceType: "DOMAIN", resourceId: saved.id,
+                    changes: [
+                        { field: "hostname", before: pending?.hostname ?? null, after: saved.hostname },
+                        { field: "domainStatus", before: pending?.status ?? null, after: saved.status },
+                    ],
+                });
+            }
             return mapRow(saved);
+        };
+        try {
+            const actor = auditRequestActorId();
+            if (!actor || !venueAuditEnabled(venueId)) return await write(this.prisma);
+            return await this.prisma.$transaction(async (tx) => {
+                await tx.$queryRaw`SELECT id FROM venue WHERE id = ${venueId} FOR UPDATE`;
+                return write(tx, actor);
+            });
         } catch (error) {
             if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
                 throw new HttpConflictError("Dominio");
@@ -94,7 +114,7 @@ export class PrismaVenueDomainRepository implements VenueDomainRepository {
     }
 
     async markRemoved(id: string): Promise<void> {
-        await this.prisma.venueDomain.update({
+        const update = (db: Prisma.TransactionClient) => db.venueDomain.update({
             where: { id },
             data: {
                 status: "REMOVED",
@@ -103,6 +123,25 @@ export class PrismaVenueDomainRepository implements VenueDomainRepository {
                 verificationName: null,
                 verificationValue: null,
             },
+        });
+        const actor = auditRequestActorId();
+        if (!actor || !proposalAuditRequested()) {
+            await update(this.prisma);
+            return;
+        }
+        await this.prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT id FROM venue_domain WHERE id = ${id} FOR UPDATE`;
+            const before = await tx.venueDomain.findUniqueOrThrow({ where: { id } });
+            const saved = await update(tx);
+            if (before.status === saved.status) return;
+            await appendVenueAudit(tx, {
+                venueId: saved.venueId, actorId: actor, category: "CHANNELS", origin: "PANEL", action: "DOMAIN_REMOVED",
+                resourceType: "DOMAIN", resourceId: saved.id,
+                changes: [
+                    { field: "hostname", before: before.hostname, after: null },
+                    { field: "domainStatus", before: before.status, after: saved.status },
+                ],
+            });
         });
     }
 }

@@ -7,6 +7,26 @@ import { CreateDateEventDbSchema } from "../../zod/dataEvent/create-date-event-d
 import { DateEventListDetails, DateEventRepositoryInterface, OccupancyReportRow, OccupancyRowsQuery, ValidateDateParam, VisitStudyVisitRow, VisitStudyVisitsQuery } from "../interface/data-event-repository-interface";
 import { ListDateEventRequestQuerySchema } from "../../zod/dataEvent/list-date-event-query-schema";
 import { UpdateDateEventDbSchema } from "../../zod/dataEvent/update-date-event-db-schema";
+import { auditRequestActorId } from "../../use-cases/venue-audit/proposal-audit";
+import { appendVenueAudit } from "../../use-cases/venue-audit/store";
+
+async function recordDateEvent(db: Prisma.TransactionClient, before: DateEvent | null, after: DateEvent | null) {
+  const actorId = auditRequestActorId();
+  const event = after ?? before;
+  if (!actorId || !event) return;
+  const changes = [
+    { field: "startDate", before: before?.startDate.toISOString() ?? null, after: after?.startDate.toISOString() ?? null },
+    { field: "endDate", before: before?.endDate.toISOString() ?? null, after: after?.endDate.toISOString() ?? null },
+    { field: "type", before: before?.type ?? null, after: after?.type ?? null },
+    { field: "proposalId", before: before?.proposalId ?? null, after: after?.proposalId ?? null },
+  ].filter((change) => change.before !== change.after);
+  if (!changes.length) return;
+  await appendVenueAudit(db, {
+    venueId: event.venueId, actorId, category: "AGENDA", origin: "PANEL",
+    action: !before ? "DATE_CREATED" : !after ? "DATE_DELETED" : "DATE_UPDATED",
+    resourceType: "DATE_EVENT", resourceId: event.id, changes,
+  });
+}
 
 export class PrismaDateEventRepository implements DateEventRepositoryInterface {
 
@@ -19,6 +39,7 @@ export class PrismaDateEventRepository implements DateEventRepositoryInterface {
       if (proposalId && data.type !== "VISIT") await this.checkProposal(db, proposalId, venueId, data);
       const event = await db.dateEvent.create({ data: { ...data, venueId, proposalId } });
       if (proposalId) await this.syncClosure(db, venueId, proposalId);
+      await recordDateEvent(db, null, event);
       return event;
     });
   }
@@ -72,6 +93,7 @@ export class PrismaDateEventRepository implements DateEventRepositoryInterface {
       await db.$queryRaw`SELECT id FROM venue WHERE id = ${venueId} FOR UPDATE`;
       const event = await db.dateEvent.delete({ where: { id: reference } });
       if (event.proposalId) await this.syncClosure(db, venueId, event.proposalId);
+      await recordDateEvent(db, event, null);
       return event;
     });
   }
@@ -102,6 +124,7 @@ export class PrismaDateEventRepository implements DateEventRepositoryInterface {
         || current.type !== (data.type ?? current.type);
       const event = await db.dateEvent.update({ where: { id: dateEventId }, data });
       if (current.proposalId) await this.syncClosure(db, venueId, current.proposalId, rescheduled);
+      await recordDateEvent(db, current, event);
       return event;
     });
   }

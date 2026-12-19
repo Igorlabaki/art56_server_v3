@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { lockProposalAuditSnapshot, proposalAuditRequested, recordProposalAudit, writeProposalAudit } from "../venue-audit/proposal-audit";
 import { z } from "zod";
 import { HttpBadRequestError } from "../../errors/errors-type/htttp-bad-request-error";
 import { HttpConflictError } from "../../errors/errors-type/htttp-conflict-error";
@@ -95,7 +96,7 @@ export async function publishServiceRevision(proposalId: string, userId: string,
             data: { updatedAt: baseUpdatedAt },
         });
         if (!claimed.count) conflict("O orçamento mudou enquanto você preparava a revisão.");
-        return tx.proposalServiceRevision.create({
+        const saved = await tx.proposalServiceRevision.create({
             data: {
                 proposalId: proposal.id,
                 baseUpdatedAt,
@@ -111,6 +112,11 @@ export async function publishServiceRevision(proposalId: string, userId: string,
                 next: asJson({ ...discount, serviceLines }),
             },
         });
+        await writeProposalAudit(tx, proposal, "SERVICE_REVISION_PUBLISHED", [
+            { field: "revisionId", before: null, after: saved.id },
+            { field: "totalAmountCents", before: Math.round(proposal.totalAmount * 100), after: Math.round(discount.totalAmount * 100) },
+        ], "COMMERCIAL");
+        return saved;
     });
     return { id: revision.id, updatedAt: baseUpdatedAt.toISOString() };
 }
@@ -135,6 +141,7 @@ export async function readServiceRevision(key: string, id: string) {
 export async function acceptServiceRevision(key: string, id: string) {
     const proposal = await loadProposal(key);
     await prisma.$transaction(async (tx) => {
+        const before = proposalAuditRequested() ? await lockProposalAuditSnapshot(tx, proposal.id) : null;
         const revision = await tx.proposalServiceRevision.findFirst({ where: { id, proposalId: proposal.id } });
         if (!revision) throw new HttpResourceNotFoundError("Revisão");
         if (revision.acceptedAt) return;
@@ -157,7 +164,7 @@ export async function acceptServiceRevision(key: string, id: string) {
             discountPercent: next.discountPercent,
             discountAmount: next.discountAmount,
         });
-        await tx.proposal.update({
+        const saved = await tx.proposal.update({
             where: { id: proposal.id },
             data: {
                 proposalServices: { deleteMany: {}, create: next.serviceLines },
@@ -165,5 +172,8 @@ export async function acceptServiceRevision(key: string, id: string) {
             },
         });
         await tx.proposalServiceRevision.update({ where: { id }, data: { acceptedAt: new Date() } });
+        if (before) await recordProposalAudit(tx, "PROPOSAL_UPDATED", saved, before, [
+            { field: "revisionId", before: null, after: id },
+        ]);
     });
 }

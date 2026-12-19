@@ -8,10 +8,12 @@ import { createExpenseFactory } from "../use-cases/expense/create-expense/factor
 import { deleteExpenseFactory } from "../use-cases/expense/delete-expense/factory-delete-expense";
 import { updateExpenseFactory } from "../use-cases/expense/update-expense/factory-update-expense";
 import { analysisExpenseFactory } from "../use-cases/expense/analysis-expense/factory-analysis-expense";
+import { proposalAuditContext } from "../use-cases/venue-audit/proposal-audit";
 
 const expenseRoutes = Router()
 
 expenseRoutes.use(ensureAuthenticate)
+expenseRoutes.use(proposalAuditContext)
 const authorize = (report = false): RequestHandler => async(req,res,next)=>{
     try {
         const actor=(req as AuthenticatedRequest).user.id

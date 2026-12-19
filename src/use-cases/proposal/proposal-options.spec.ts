@@ -112,13 +112,14 @@ describe("opções publicadas", () => {
         db.service.findMany.mockResolvedValue([]);
         db.quote.mockResolvedValue({ data: { ...snapshot.quote, totalAmount: 3600 } });
         const input = { startDay: "2026-12-13", endDay: "2026-12-13", startHour: "16:00", endHour: "22:00", guestNumber: 60 };
-        const preview = await previewPublicOptionAdjustment(proposalId, { revision: 2, optionId, adjustment: input });
+        const now = new Date("2026-12-12T15:00:00.000Z");
+        const preview = await previewPublicOptionAdjustment(proposalId, { revision: 2, optionId, adjustment: input }, now);
         expect(preview.option).toMatchObject({ guestNumber: 60, totalAmount: 3600 });
         expect(db.proposal.update).not.toHaveBeenCalled();
         await expect(confirmPublicProposalOption(proposalId, {
             ...choice, reviewedAdjustment: { input, key: "stale" },
-        })).rejects.toMatchObject({ statusCode: 409 });
-        await confirmPublicProposalOption(proposalId, { ...choice, reviewedAdjustment: { input, key: preview.key! } });
+        }, now)).rejects.toMatchObject({ statusCode: 409 });
+        await confirmPublicProposalOption(proposalId, { ...choice, reviewedAdjustment: { input, key: preview.key! } }, now);
         expect(db.proposal.update).toHaveBeenCalledWith(expect.objectContaining({
             data: expect.objectContaining({ guestNumber: 60, totalAmount: 3600 }),
         }));

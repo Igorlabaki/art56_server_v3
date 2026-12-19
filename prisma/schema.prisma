@@ -164,6 +164,24 @@ model UserOrganizationPermission {
   @@map("userOrganizationPermission")
 }
 
+model VenueAuditEvent {
+  id           String   @id @default(uuid())
+  venueId      String
+  occurredAt   DateTime @default(now())
+  category     String   @db.VarChar(40)
+  action       String   @db.VarChar(80)
+  actorId      String?
+  origin       String   @db.VarChar(24)
+  result       String   @db.VarChar(24)
+  resourceType String   @db.VarChar(40)
+  resourceId   String
+  changes      Json
+
+  @@index([venueId, occurredAt, id], map: "venue_audit_timeline")
+  @@index([venueId, resourceId, occurredAt, id], map: "venue_audit_resource")
+  @@map("venue_audit_event")
+}
+
 model Proposal {
   id                  String               @id @default(uuid())
   publicCode          String?              @unique @db.Char(8)

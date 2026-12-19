@@ -6,6 +6,7 @@ import { CreateExpenseUseCase } from "../expense/create-expense/use-case-create-
 import { access, Access, check } from "./access";
 import { command, fields, fileType, outcome } from "./rules";
 import { detach, lockExpense } from "./links";
+import { appendVenueAudit } from "../venue-audit/store";
 
 type Tx = Prisma.TransactionClient;
 async function validateFields(
@@ -86,6 +87,11 @@ export async function write(
         });
         await tx.taskChange.create({
           data: { ...audit, taskId: task.id, label: "Criada" },
+        });
+        await appendVenueAudit(tx, {
+          venueId, actorId: actor, category: "TASKS", origin: "PANEL",
+          action: "TASK_CREATED", resourceType: "TASK", resourceId: task.id,
+          changes: [{ field: "taskStatus", before: null, after: task.status }],
         });
         return { id: task.id };
       }
@@ -263,8 +269,22 @@ export async function write(
           break;
         }
       }
-      if (Object.keys(data).length) await tx.venueTask.update({ where, data });
+      const saved = Object.keys(data).length ? await tx.venueTask.update({ where, data }) : t;
       await tx.taskChange.create({ data: { ...audit, taskId, label } });
+      const changes = [
+        { field: "taskStatus", before: t.status, after: saved.status },
+        { field: "priority", before: t.priority, after: saved.priority },
+        { field: "assigneeId", before: t.assigneeId, after: saved.assigneeId },
+        { field: "archived", before: t.archived, after: saved.archived },
+        { field: "due", before: t.due, after: saved.due },
+      ].filter(({ before, after }) => before !== after);
+      if (changes.length || c.action !== "edit" || label !== labels.edit) {
+        await appendVenueAudit(tx, {
+          venueId, actorId: actor, category: "TASKS", origin: "PANEL",
+          action: "TASK_UPDATED", resourceType: "TASK", resourceId: taskId,
+          changes: [{ field: "operation", before: null, after: labels[c.action] }, ...changes],
+        });
+      }
       return { id: taskId };
     },
     { isolationLevel: "ReadCommitted", timeout: 15000 },

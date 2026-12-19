@@ -5,6 +5,8 @@ import { VenueForAmounts } from "../../functions/proposal-amounts";
 import { hasCourtesy } from "../../functions/quote-service-lines";
 import { UserVenuePermissionRepositoryInterface } from "../../repositories/interface/user-venue-permission-repository-interface";
 import { VenueRepositoryInterface } from "../../repositories/interface/venue-repository-interface";
+import prisma from "../../services/prisma-client";
+import { recordCommercialDenial } from "../venue-audit/proposal-audit";
 
 const QUOTE_PERMISSIONS = ["VIEW_VENUE_PROPOSALS", "EDIT_VENUE_INFO"];
 
@@ -66,6 +68,9 @@ export class ProposalQuoteAuthorizer {
             .filter(Boolean);
 
         if (!allowedPermissions.some((permission) => granted.includes(permission))) {
+            if (link && (denial === DISCOUNT_DENIAL || denial === COURTESY_DENIAL)) {
+                await recordCommercialDenial(prisma, venueId, userId, denial === DISCOUNT_DENIAL ? "DISCOUNT" : "COURTESY");
+            }
             console.error(denial.log, { userId, venueId });
             throw new HttpForbiddenError(denial.message);
         }

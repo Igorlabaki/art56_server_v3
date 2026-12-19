@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma, Proposal } from "@prisma/client";
+import { lockProposalAuditSnapshot, proposalAuditRequested, recordProposalAudit, writeProposalAudit } from "../venue-audit/proposal-audit";
+import { venueAuditEnabled } from "../venue-audit/store";
 import { z } from "zod";
 import { HttpBadRequestError } from "../../errors/errors-type/htttp-bad-request-error";
 import { HttpResourceNotFoundError } from "../../errors/errors-type/http-resource-not-found-error";
@@ -105,6 +107,27 @@ type Snapshot = {
         name: string; imageUrl?: string | null; description?: string | null;
     })[];
 };
+
+function auditOptionInputs(inputs: readonly OptionInput[]) {
+    return inputs.map((input) => ({
+        optionId: input.id,
+        guestNumber: input.guestNumber,
+        exemptGuestCount: input.exemptGuestCount ?? 0,
+        halfGuestCount: input.halfGuestCount ?? 0,
+        extraHourCourtesyQuantity: input.extraHourCourtesyQuantity ?? 0,
+        negotiatedExtraHourPriceCents: input.extraHourPriceCents ?? null,
+        discountPercent: input.discountPercent ?? 0,
+        manualSubtotalCents: input.manualSubtotalCents ?? null,
+    }));
+}
+
+function auditOptionPrices(snapshots: readonly Snapshot[]) {
+    return snapshots.map((entry) => ({
+        ...auditOptionInputs([entry.input])[0],
+        discountAmountCents: Math.round(entry.discountAmount * 100),
+        totalAmountCents: Math.round(entry.totalAmount * 100),
+    }));
+}
 
 const authorizer = new ProposalQuoteAuthorizer(
     new PrismaVenueRepository(prisma),
@@ -404,6 +427,15 @@ export async function writeProposalOptionEditor(id: string, userId: string | und
                 throw error;
             }
         }
+        if (proposalAuditRequested() && venueAuditEnabled(fresh.venueId)) {
+            const previousDraft = options.safeParse(state?.draft);
+            await writeProposalAudit(tx, fresh, request.publish ? "OPTIONS_PUBLISHED" : "OPTIONS_SAVED", [
+                { field: "draftRevision", before: state?.draftRevision ?? null, after: current.draftRevision },
+                { field: "publishedRevision", before: state?.publishedRevision ?? null, after: publication.publishedRevision ?? state?.publishedRevision ?? null },
+                { field: "optionAdjustments", before: previousDraft.success ? auditOptionInputs(previousDraft.data) : null, after: auditOptionInputs(request.options) },
+                ...(request.publish ? [{ field: "optionPrices", before: null, after: auditOptionPrices(snapshots) }] : []),
+            ], "COMMERCIAL");
+        }
         return {
             revision: current.draftRevision,
             publishedRevision: publication.publishedRevision ?? state?.publishedRevision ?? 0,
@@ -608,7 +640,8 @@ export async function confirmPublicProposalOption(reference: string, request: z.
             },
         });
         const { input, quote } = selected;
-        await tx.proposal.update({
+        const before = proposalAuditRequested() ? await lockProposalAuditSnapshot(tx, proposal.id) : null;
+        const saved = await tx.proposal.update({
             where: { id: proposal.id },
             data: {
                 startDate: new Date(selected.startDate),
@@ -633,6 +666,10 @@ export async function confirmPublicProposalOption(reference: string, request: z.
             },
         });
         await protectClosedCommission(tx, proposal.id, { optionChanged: true });
+        if (before) await recordProposalAudit(tx, "PROPOSAL_UPDATED", saved, before, [
+            { field: "optionId", before: null, after: request.optionId },
+            { field: "publishedRevision", before: null, after: request.revision },
+        ]);
         return { selectedOptionId: request.optionId };
     });
 }

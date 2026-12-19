@@ -1,4 +1,5 @@
 import { Router } from "express"
+import { proposalAuditContext, publicProposalAuditContext } from "../use-cases/venue-audit/proposal-audit";
 import { ensureAuthenticate } from "../middleware/ensureAuthenticate";
 import { proposalVenue, requireResourceScope, requireVenueScope, venueQuery } from "../middleware/venue-membership";
 import { listProposalFactory } from "../use-cases/proposal/list-proposal/factory-list-proposal";
@@ -46,7 +47,7 @@ proposalRoutes.post("/service-preparation/:proposalId/:serviceId/confirm", ensur
     await postServicePreparationConfirm(req as AuthenticatedRequest, res);
 });
 
-proposalRoutes.post("/service-revisions/:proposalId", ensureAuthenticate, async (req, res) => {
+proposalRoutes.post("/service-revisions/:proposalId", ensureAuthenticate, proposalAuditContext, async (req, res) => {
     try {
         const data = await publishServiceRevision(req.params.proposalId, (req as AuthenticatedRequest).user.id, serviceRevisionInput.parse(req.body));
         res.status(201).json({ data });
@@ -65,7 +66,7 @@ proposalRoutes.get("/presentation/:proposalId/service-revisions/:revisionId", as
     }
 });
 
-proposalRoutes.post("/presentation/:proposalId/service-revisions/:revisionId/accept", async (req, res) => {
+proposalRoutes.post("/presentation/:proposalId/service-revisions/:revisionId/accept", publicProposalAuditContext, async (req, res) => {
     try {
         await acceptServiceRevision(req.params.proposalId, req.params.revisionId);
         res.status(204).end();
@@ -93,7 +94,7 @@ proposalRoutes.use(["/option-polls", "/presentation/:proposalId/options/poll", "
     next();
 });
 
-proposalRoutes.post("/presentation/:proposalId/options/poll", async (req, res) => {
+proposalRoutes.post("/presentation/:proposalId/options/poll", publicProposalAuditContext, async (req, res) => {
     try {
         res.set("Cache-Control", "no-store").json({ data: await managePublicOptionPoll(req.params.proposalId, managePoll.parse(req.body)) });
     } catch (error) {
@@ -111,7 +112,7 @@ proposalRoutes.post("/option-polls/:pollId/read", async (req, res) => {
     }
 });
 
-proposalRoutes.post("/option-polls/:pollId/vote", async (req, res) => {
+proposalRoutes.post("/option-polls/:pollId/vote", publicProposalAuditContext, async (req, res) => {
     try {
         res.set("Cache-Control", "no-store").json({ data: await writePublicPollVote(req.params.pollId, votePoll.parse(req.body)) });
     } catch (error) {
@@ -129,7 +130,7 @@ proposalRoutes.get("/options/:proposalId", ensureAuthenticate, async (req, res) 
     }
 });
 
-proposalRoutes.put("/options/:proposalId", ensureAuthenticate, async (req, res) => {
+proposalRoutes.put("/options/:proposalId", ensureAuthenticate, proposalAuditContext, async (req, res) => {
     try {
         res.json({ data: await writeProposalOptionEditor(
             req.params.proposalId, (req as AuthenticatedRequest).user?.id, saveProposalOptions.parse(req.body),
@@ -161,7 +162,7 @@ proposalRoutes.get("/presentation/:proposalId/options", async (req, res) => {
     }
 });
 
-proposalRoutes.post("/presentation/:proposalId/options/choose", async (req, res) => {
+proposalRoutes.post("/presentation/:proposalId/options/choose", publicProposalAuditContext, async (req, res) => {
     try {
         res.json({ data: await confirmPublicProposalOption(req.params.proposalId, chooseProposalOption.parse(req.body)) });
     } catch (error) {
@@ -182,12 +183,12 @@ proposalRoutes.post("/presentation/:proposalId/options/quote", async (req, res) 
 
 
 // Register
-proposalRoutes.post("/createPerPerson", async (req, res) => {
+proposalRoutes.post("/createPerPerson", proposalAuditContext, async (req, res) => {
     const controller = createProposalPerPersonFactory();  // Cria o controlador
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
 })
 
-proposalRoutes.post("/createPerDay", async (req, res) => {
+proposalRoutes.post("/createPerDay", proposalAuditContext, async (req, res) => {
     const controller = createProposalPerDayFactory();  // Cria o controlador
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
 })
@@ -235,7 +236,7 @@ proposalRoutes.put("/presentation/:proposalId/image-choice", ensureAuthenticate,
 });
 
 // Publico de proposito: quem tem o link recalcula o proprio orcamento. Confirmado e corpo estreito ficam no use case.
-proposalRoutes.put("/presentation/:proposalId/recalculate", async (req, res) => {
+proposalRoutes.put("/presentation/:proposalId/recalculate", publicProposalAuditContext, async (req, res) => {
     const controller = recalculatePublicProposalFactory();
     await controller.handle(req, res);
 });
@@ -246,12 +247,12 @@ proposalRoutes.get("/presentation/:proposalId/services", async (req, res) => {
     await controller.list(req, res);
 });
 
-proposalRoutes.put("/presentation/:proposalId/services", async (req, res) => {
+proposalRoutes.put("/presentation/:proposalId/services", publicProposalAuditContext, async (req, res) => {
     const controller = updatePublicProposalServicesFactory();
     await controller.update(req, res);
 });
 
-proposalRoutes.put("/updatePerPerson", ensureAuthenticate, updateProposalScope, async (req, res) => {
+proposalRoutes.put("/updatePerPerson", ensureAuthenticate, updateProposalScope, proposalAuditContext, async (req, res) => {
     const controller = updateProposalPerPersonFactory();  // Cria o controlador
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
 }) 
@@ -261,7 +262,7 @@ proposalRoutes.put("/updatePersonalInfo", async (req, res) => {
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
 }) 
 
-proposalRoutes.put("/updatePerDay", ensureAuthenticate, updateProposalScope, async (req, res) => {
+proposalRoutes.put("/updatePerDay", ensureAuthenticate, updateProposalScope, proposalAuditContext, async (req, res) => {
     const controller = updateProposalPerDayFactory();  // Cria o controlador
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
 }) 
@@ -273,7 +274,7 @@ proposalRoutes.get("/list?:venueId?/:name?/:month?/:year?/:approved?", ensureAut
 })
 
 proposalRoutes.delete("/delete/:proposalId", ensureAuthenticate,
-    requireResourceScope((req) => req.params.proposalId, proposalVenue, editProposal), async (req, res) => {
+    requireResourceScope((req) => req.params.proposalId, proposalVenue, editProposal), proposalAuditContext, async (req, res) => {
     const controller = deleteProposalByidFactory();  // Cria o controlador
     await controller.handle(req, res);         // Chama o método handle de forma assíncrona
 })

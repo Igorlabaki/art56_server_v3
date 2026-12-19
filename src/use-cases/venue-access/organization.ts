@@ -1,4 +1,5 @@
 import { Prisma, PrismaClient } from "@prisma/client";
+import { appendVenueAudit } from "../venue-audit/store";
 import { changeVenueAccessInTransaction, requireRemainingManager } from "./manage";
 import {
     EDIT_ORG_PERMISSIONS, lockAccessOrganization, MANAGE_VENUE_ACCESS, requireOrganizationRights,
@@ -46,6 +47,11 @@ export async function removeOrganizationMember(db: PrismaClient, membershipId: s
             }
             await tx.venueAccessAudit.create({
                 data: { venueId: link.venueId, organizationId, actorUserId: actor, targetUserId: userId, action: "revoke", before: JSON.stringify([...before]) },
+            });
+            await appendVenueAudit(tx, {
+                venueId: link.venueId, actorId: actor, category: "ACCESS", origin: "ORGANIZATION",
+                action: "ACCESS_REVOKED", resourceType: "MEMBER", resourceId: userId,
+                changes: [{ field: "permissions", before: [...before].join(", "), after: null }],
             });
         }
         return tx.userOrganization.delete({ where: { id: membershipId } });

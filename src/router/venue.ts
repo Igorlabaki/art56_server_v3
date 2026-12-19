@@ -37,8 +37,11 @@ import { requireVenueScope, venueBody, venueParam, venueQuery } from "../middlew
 import { accessActor, accessHandler, accessIdentifier } from "./venue-access";
 import { organizationRights, insufficientVenuePermission, venueMembership } from "../use-cases/venue-access/policy";
 import prisma from "../services/prisma-client";
+import { venueAuditRoutes } from "./venue-audit";
+import { proposalAuditContext } from "../use-cases/venue-audit/proposal-audit";
 
 const venueRoutes = Router()
+venueRoutes.use("/:venueId/audit-events", venueAuditRoutes);
 venueRoutes.get("/:venueId/schedule/opportunities", ensureAuthenticate, async (req, res) => {
     await scheduleOpportunitiesController(req, res);
 });
@@ -54,7 +57,7 @@ venueRoutes.get("/domain/:venueId", ensureAuthenticate, async (req, res) => {
     await controller.handle(req, res);
 })
 
-venueRoutes.put("/domain/:venueId", ensureAuthenticate, async (req, res) => {
+venueRoutes.put("/domain/:venueId", ensureAuthenticate, proposalAuditContext, async (req, res) => {
     const controller = saveVenueDomainFactory();
     await controller.handle(req, res);
 })
@@ -64,7 +67,7 @@ venueRoutes.post("/domain/:venueId/verify", ensureAuthenticate, async (req, res)
     await controller.handle(req, res);
 })
 
-venueRoutes.delete("/domain/:venueId", ensureAuthenticate, async (req, res) => {
+venueRoutes.delete("/domain/:venueId", ensureAuthenticate, proposalAuditContext, async (req, res) => {
     const controller = deleteVenueDomainFactory();
     await controller.handle(req, res);
 })

@@ -9,9 +9,11 @@ import { createOvernightDateFactory } from "../use-cases/data-event/create-overn
 import { updateOverNigthDateEventFactory } from "../use-cases/data-event/update-overnigth-day-event/factory-update-overnigth-date-event";
 import { proposalVenue, requireResourceScope, requireVenueScope, venueBody, venueQuery } from "../middleware/venue-membership";
 import prisma from "../services/prisma-client";
+import { proposalAuditContext } from "../use-cases/venue-audit/proposal-audit";
 
 const dateEventRoutes = Router();
 dateEventRoutes.use(ensureAuthenticate);
+dateEventRoutes.use(proposalAuditContext);
 const viewCalendar = ["VIEW_VENUE_CALENDAR", "VIEW_PROPOSAL_DATES", "VIEW_VENUE_EVENTS"];
 const editCalendar = ["EDIT_VENUE_CALENDAR", "EDIT_PROPOSAL_DATES"];
 

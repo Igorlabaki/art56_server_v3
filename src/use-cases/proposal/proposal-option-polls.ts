@@ -6,6 +6,7 @@ import { HttpConflictError } from "../../errors/errors-type/htttp-conflict-error
 import { HttpResourceNotFoundError } from "../../errors/errors-type/http-resource-not-found-error";
 import prisma from "../../services/prisma-client";
 import { publishedProposal, readPublicProposalOptions } from "./proposal-options";
+import { proposalAuditRequested, writeProposalAudit } from "../venue-audit/proposal-audit";
 
 const management = z.object({
     revision: z.number().int().positive(),
@@ -96,13 +97,18 @@ export async function managePublicOptionPoll(reference: string, input: z.infer<t
             if (existing) await tx.proposalOptionPoll.update({
                 where: { id: existing.id }, data: { activeKey: null, closedAt: existing.closedAt ?? new Date() },
             });
-            return tx.proposalOptionPoll.create({
+            const created = await tx.proposalOptionPoll.create({
                 data: {
                     id: randomBytes(18).toString("base64url"), proposalId: proposal.id, activeKey: proposal.id,
                     revision: input.revision, question: input.question, showPrices: input.showPrices,
                     deadline, options: options as unknown as Prisma.InputJsonValue,
                 },
             });
+            await writeProposalAudit(tx, proposal, "POLL_OPENED", [
+                { field: "pollStatus", before: null, after: "Aberta" },
+                { field: "publishedRevision", before: null, after: input.revision },
+            ]);
+            return created;
         });
     } else if (input.action === "close") {
         if (!poll || poll.id !== input.pollId) throw new HttpResourceNotFoundError("Enquete");
@@ -116,6 +122,9 @@ export async function managePublicOptionPoll(reference: string, input: z.infer<t
                 data: { closedAt: new Date(), activeKey: null },
             });
             if (!result.count) throw new HttpConflictError("A enquete mudou. Atualize a página.");
+            await writeProposalAudit(tx, proposal, "POLL_CLOSED", [
+                { field: "pollStatus", before: "Aberta", after: "Encerrada" },
+            ]);
             return tx.proposalOptionPoll.findUnique({ where: { id: pollId } });
         });
     } else if (input.action === "reopen") {
@@ -133,7 +142,7 @@ export async function managePublicOptionPoll(reference: string, input: z.infer<t
             if (active && active.id !== latest.id) throw new HttpConflictError("Já existe outra enquete ativa.");
             if (!publicPoll(latest, publication).closed) return latest;
 
-            return tx.proposalOptionPoll.update({
+            const reopened = await tx.proposalOptionPoll.update({
                 where: { id: latest.id },
                 data: {
                     closedAt: null,
@@ -141,6 +150,10 @@ export async function managePublicOptionPoll(reference: string, input: z.infer<t
                     deadline: latest.deadline && latest.deadline <= new Date() ? null : latest.deadline,
                 },
             });
+            await writeProposalAudit(tx, proposal, "POLL_REOPENED", [
+                { field: "pollStatus", before: "Encerrada", after: "Aberta" },
+            ]);
+            return reopened;
         });
     }
 
@@ -200,11 +213,23 @@ export async function writePublicPollVote(id: string, vote: z.infer<typeof voteP
         `;
         if (!open) throw new HttpConflictError("A enquete foi encerrada.");
         const voterKey = voterDigest(id, vote.voter);
+        const previous = proposalAuditRequested() ? await tx.proposalOptionPollVote.findUnique({
+            where: { pollId_voterKey: { pollId: id, voterKey } }, select: { optionId: true },
+        }) : null;
         await tx.proposalOptionPollVote.upsert({
             where: { pollId_voterKey: { pollId: id, voterKey } },
             create: { pollId: id, voterKey, optionId: vote.optionId },
             update: { optionId: vote.optionId },
         });
+        if (proposalAuditRequested() && previous?.optionId !== vote.optionId) {
+            const proposal = await tx.proposal.findUniqueOrThrow({
+                where: { id: poll.proposalId }, select: { id: true, venueId: true },
+            });
+            await writeProposalAudit(tx, proposal, "POLL_VOTED", [
+                { field: "optionId", before: previous?.optionId ?? null, after: vote.optionId },
+                { field: "publishedRevision", before: null, after: poll.revision },
+            ]);
+        }
         return { selectedOptionId: vote.optionId };
     });
 }

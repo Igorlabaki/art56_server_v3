@@ -1,4 +1,5 @@
 import { Prisma, PrismaClient } from "@prisma/client";
+import { appendVenueAudit } from "../venue-audit/store";
 import {
     allowedDelegation, EDIT_ORG_PERMISSIONS, insufficientVenuePermission, lockAccessOrganization,
     MANAGE_VENUE_ACCESS, organizationRights, requireOrganizationRights, VenueAccessError, venueAccessNotFound,
@@ -212,6 +213,16 @@ export async function changeVenueAccessInTransaction(tx: Prisma.TransactionClien
             before: current ? JSON.stringify(before) : null,
             after: change.action === "revoke" ? null : JSON.stringify(after),
         },
+    });
+    await appendVenueAudit(tx, {
+        venueId, actorId: actor, category: "ACCESS",
+        origin: mode === "organization" ? "ORGANIZATION" : "PANEL",
+        action: change.action === "grant" ? "ACCESS_GRANTED" : change.action === "revoke" ? "ACCESS_REVOKED" : "ACCESS_UPDATED",
+        resourceType: "MEMBER", resourceId: target.userId,
+        changes: [
+            { field: "permissions", before: current ? before.join(", ") : null, after: change.action === "revoke" ? null : after.join(", ") },
+            { field: "role", before: current?.role ?? null, after: change.action === "revoke" ? null : saved.role },
+        ],
     });
     return { row: saved, user: present(saved, actor) };
 }
