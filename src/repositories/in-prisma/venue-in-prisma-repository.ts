@@ -21,6 +21,7 @@ import { VenuePublicPresentationSource } from "../../functions/to-venue-presenta
 import { VenueImagesForChoice } from "../interface/proposal-repository-interface"
 import { isVenueIdKey, venuePublicKeyWhere } from "../../functions/venue-public-key"
 import { EDIT_ORG_PERMISSIONS, MANAGE_VENUE_ACCESS, lockAccessOrganization, organizationRights } from "../../use-cases/venue-access/policy";
+import { ensureTeamContact } from "../../use-cases/venue-access/team";
 
 const venueLinkRowSelect = {
   kind: true,
@@ -99,8 +100,10 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
       // Buscar o UserOrganization do usuário que criou a Venue
       const userOrganization = await prisma.userOrganization.findFirst({
         where: { userId, organizationId },
+        include: { user: { select: { username: true } } },
       });
       if (userOrganization) {
+        await ensureTeamContact(prisma, newVenue.id, userId, userOrganization.user.username, { mode: "create" });
         // Lista de permissões padrão
         const permissionsData = [
           "VIEW_PROPOSAL_INFO","VIEW_PROPOSAL_DATES","VIEW_PROPOSAL_HISTORY","VIEW_PROPOSAL_SCHEDULE",

@@ -1,5 +1,4 @@
-import { Contact } from "@prisma/client";
-import { ContactListDbQuery, ContactListSummary, ContactRepositoryInterface } from "../../../repositories/interface/contact-repository-interface";
+import { ContactDetails, ContactListDbQuery, ContactListSummary, ContactRepositoryInterface } from "../../../repositories/interface/contact-repository-interface";
 import { ListContactRequestQuerySchema } from "../../../zod/contact/list-contact-query-schema";
 
 const PAGE_SIZE = 10;
@@ -8,7 +7,7 @@ type ListContactsResponse = {
   success: true;
   message: string;
   data: {
-    contactList: Contact[];
+    contactList: ContactDetails[];
     summary?: ContactListSummary;
   };
   count: number;

@@ -21,7 +21,7 @@ import { quoteProposalFactory } from "../use-cases/proposal/quote-proposal/facto
 import { AuthenticatedRequest } from "../types/authenticated-request";
 import { handleErrors } from "../errors/error-handler";
 import { acceptServiceRevision, publishServiceRevision, readServiceRevision, serviceRevisionInput } from "../use-cases/proposal/proposal-service-revision";
-import { getServicePreparation, postServicePreparationConfirm, putServicePreparation } from "../use-cases/proposal/prepare-event-services/http";
+import { getPreparationContacts, getServicePreparation, postServicePreparationConfirm, putServicePreparation } from "../use-cases/proposal/prepare-event-services/http";
 import { getProposalEventPendencies } from "../use-cases/event-pendencies/http";
 import { managePoll, managePublicOptionPoll, readPoll, readPublicOptionPoll, votePoll, writePublicPollVote } from "../use-cases/proposal/proposal-option-polls";
 import {
@@ -39,6 +39,10 @@ const updateProposalScope = requireResourceScope((req) => req.body.proposalId, p
 
 proposalRoutes.get("/service-preparation/:proposalId", ensureAuthenticate, async (req, res) => {
     await getServicePreparation(req as AuthenticatedRequest, res);
+});
+proposalRoutes.get("/service-preparation/:proposalId/contacts", ensureAuthenticate, async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    await getPreparationContacts(req as AuthenticatedRequest, res);
 });
 
 proposalRoutes.put("/service-preparation/:proposalId/:serviceId/dates/:dateEventId", ensureAuthenticate, async (req, res) => {

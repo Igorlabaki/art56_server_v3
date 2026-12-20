@@ -381,8 +381,9 @@ describe("configuração e acesso privado", () => {
         const deleted: string[] = [];
         const updated: string[] = [];
         const prisma = {
+            $transaction: async (work: (tx: unknown) => Promise<unknown>) => work(prisma),
+            $queryRaw: async () => [{ type: "SUPPLIER", linkedUserId: null }],
             contact: {
-                findFirst: async () => ({ type: "SUPPLIER" }),
                 delete: async ({ where }: { where: { id: string } }) => {
                     deleted.push(where.id);
                     return { id: where.id };

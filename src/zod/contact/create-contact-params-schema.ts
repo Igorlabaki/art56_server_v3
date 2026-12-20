@@ -11,7 +11,7 @@ const createContactObject = z.object({
     name: z.string(),
     role: z.string(),
     venueId: z.string(),
-    whatsapp: z.string(),
+    whatsapp: z.string().optional(),
     instagramUrl: z.string().optional(),
     facebookUrl: z.string().optional(),
     tiktokUrl: z.string().optional(),
@@ -23,6 +23,9 @@ const createContactObject = z.object({
 });
 
 export const createContactSchema = createContactObject.superRefine((value, ctx) => {
+    if (value.type === ContactType.SUPPLIER && value.whatsapp === undefined) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["whatsapp"], message: "Informe o WhatsApp." });
+    }
     const decision = resolvePartnerCategory("create", value.type, value.category);
     if (!decision.ok) {
         ctx.addIssue({
@@ -39,7 +42,10 @@ export const createContactSchema = createContactObject.superRefine((value, ctx) 
             message: text.message,
         });
     }
-}).transform((value) => applyPartnerDescription("create", applyPartnerCategory("create", value)));
+}).transform((value) => applyPartnerDescription("create", applyPartnerCategory("create", {
+    ...value,
+    whatsapp: value.type === ContactType.SUPPLIER ? value.whatsapp : value.whatsapp?.trim() || null,
+})));
 
 export type CreateContactRequestParams = z.output<typeof createContactSchema> & {
     logoUrl?: string | null;

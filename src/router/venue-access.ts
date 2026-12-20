@@ -4,7 +4,7 @@ import { z } from "zod";
 import { ensureAuthenticate } from "../middleware/ensureAuthenticate";
 import prisma from "../services/prisma-client";
 import { AuthenticatedRequest } from "../types/authenticated-request";
-import { changeVenueAccess, listVenueAccess, listVenueAccessCandidates } from "../use-cases/venue-access/manage";
+import { changeVenueAccess, listAvailableTeamContacts, listVenueAccess, listVenueAccessCandidates } from "../use-cases/venue-access/manage";
 import { applyPermissionFunction } from "../use-cases/permission-function/apply";
 import { VenueAccessError } from "../use-cases/venue-access/policy";
 
@@ -15,8 +15,12 @@ const pageSchema = z.object({
     search: z.string().trim().max(100).optional(),
     limit: z.coerce.number().int().min(1).max(50).default(25),
 });
-const grantSchema = z.object({ userId: accessIdentifier, permissions: accessPermissions.min(1) }).strict();
-const functionSchema = z.object({ functionId: accessIdentifier, mode: z.enum(["venue", "organization"]).optional() }).strict();
+export const teamChoiceSchema = z.discriminatedUnion("mode", [
+    z.object({ mode: z.literal("existing"), contactId: accessIdentifier }).strict(),
+    z.object({ mode: z.literal("create") }).strict(),
+]);
+const grantSchema = z.object({ userId: accessIdentifier, permissions: accessPermissions.min(1), team: teamChoiceSchema.optional() }).strict();
+const functionSchema = z.object({ functionId: accessIdentifier, mode: z.enum(["venue", "organization"]).optional(), team: teamChoiceSchema.optional() }).strict();
 const editSchema = z.object({ permissions: accessPermissions }).strict();
 const revisionSchema = z.string().min(3).max(200);
 
@@ -63,11 +67,17 @@ export function createVenueAccessRoutes(db: PrismaClient = prisma) {
         const venueId = accessIdentifier.parse(req.params.venueId);
         res.json(await listVenueAccessCandidates(db, venueId, accessActor(req), pageSchema.parse(req.query)));
     }));
+    routes.get("/team-candidates", accessHandler(async (req, res) => {
+        const venueId = accessIdentifier.parse(req.params.venueId);
+        const mode = z.enum(["venue", "organization"]).default("venue").parse(req.query.mode);
+        const userId = accessIdentifier.optional().parse(req.query.userId);
+        res.json(await listAvailableTeamContacts(db, venueId, accessActor(req), pageSchema.parse(req.query), mode, userId));
+    }));
     routes.post("/", accessHandler(async (req, res) => {
         const venueId = accessIdentifier.parse(req.params.venueId);
-        const { userId, permissions } = grantSchema.parse(req.body);
+        const { userId, permissions, team } = grantSchema.parse(req.body);
         const saved = await changeVenueAccess(db, {
-            venueId, userId, actor: accessActor(req), mode: "venue", change: { action: "grant", permissions },
+            venueId, userId, actor: accessActor(req), mode: "venue", change: { action: "grant", permissions }, team,
         });
         res.status(201).json(saved?.user);
     }));
@@ -78,7 +88,7 @@ export function createVenueAccessRoutes(db: PrismaClient = prisma) {
         const match = req.get("If-Match");
         res.json(await applyPermissionFunction(db, {
             venueId, userId, actor: accessActor(req), functionId: body.functionId,
-            mode: body.mode ?? "venue", expectedRevision: match || undefined,
+            mode: body.mode ?? "venue", expectedRevision: match || undefined, team: body.team,
         }));
     }));
     routes.patch("/:userId", accessHandler(async (req, res) => {

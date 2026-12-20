@@ -58,7 +58,7 @@ export class PrismaProposalIndicationRepository implements ProposalIndicationRep
             id: contact.id,
             name: contact.name,
             role: contact.role,
-            whatsapp: contact.whatsapp,
+            whatsapp: contact.whatsapp ?? "",
             email: contact.email,
             instagramUrl: contact.instagramUrl,
             facebookUrl: contact.facebookUrl,
@@ -95,6 +95,6 @@ export class PrismaProposalIndicationRepository implements ProposalIndicationRep
             orderBy: { position: "asc" },
             select: { contact: { select: publicContactSelect } },
         });
-        return rows.map((row) => row.contact);
+        return rows.map(({ contact }) => ({ ...contact, whatsapp: contact.whatsapp ?? "" }));
     }
 }

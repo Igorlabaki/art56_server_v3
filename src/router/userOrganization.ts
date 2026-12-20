@@ -4,7 +4,7 @@ import { listUserOrganizationFactory } from "../use-cases/user-organization/list
 import { listUserOrganizationByOrganizationFactory } from "../use-cases/user-organization/list-user-organization-by-organization/factory-list-user-organization-by-organization";
 import { getUserOrganizationByidFactory } from "../use-cases/user-organization/get-user-organization-by-user-id/factory-get-user-organization-by-id";
 import prisma from "../services/prisma-client";
-import { accessActor, accessHandler, accessIdentifier, accessPermissions } from "./venue-access";
+import { accessActor, accessHandler, accessIdentifier, accessPermissions, teamChoiceSchema } from "./venue-access";
 import { editAccessOrganization, removeOrganizationMember, updateOrganizationVenueAccess } from "../use-cases/venue-access/organization";
 import { requireOrganizationRights, venueAccessNotFound } from "../use-cases/venue-access/policy";
 import { createUserOrganizationSchema } from "../zod/user-organization/create-user-organization-params-schema";
@@ -34,8 +34,9 @@ userorganizationRoutes.post("/create", accessHandler(async (req, res) => {
 // Register
 userorganizationRoutes.put("/update", accessHandler(async (req, res) => {
     const { userOrganizationId, venuesPermissions } = updateUserOrganizationSchema.parse(req.body);
-    const changes = venuesPermissions.map(({ venueId, permissions }) => ({
+    const changes = venuesPermissions.map(({ venueId, permissions, team }) => ({
         venueId: accessIdentifier.parse(venueId), permissions: accessPermissions.parse(permissions),
+        team: teamChoiceSchema.optional().parse(team),
     }));
     const data = await updateOrganizationVenueAccess(prisma, userOrganizationId, accessActor(req), changes);
     res.json({ success: true, data, count: 1, type: "UserOrganization" });

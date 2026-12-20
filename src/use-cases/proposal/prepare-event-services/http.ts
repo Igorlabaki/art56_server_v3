@@ -137,6 +137,23 @@ function send(res: { status: (code: number) => { json: (body: unknown) => void }
     res.status(handled.statusCode).json(handled.body);
 }
 
+export async function getPreparationContacts(req: AuthenticatedRequest, res: { status: (code: number) => { json: (body: unknown) => void } }, runtime: PreparationRuntime = defaultPreparation(), db = prismaClient) {
+    try {
+        const proposal = await authorizePreparation(runtime.authorizer, runtime.store, req.user?.id, req.params.proposalId, false);
+        await runtime.authorizer.assert(req.user?.id, proposal.venueId, {
+            log: "[preparation-contacts] acesso negado", message: "Você não tem acesso às opções de escala desta casa.",
+        }, ["EDIT_VENUE_PROPOSALS", "VIEW_VENUE_CONTACTS", "EDIT_VENUE_CONTACTS"]);
+        const data = await db.contact.findMany({
+            where: { venueId: proposal.venueId, type: { in: ["TEAM_MEMBER", "SUPPLIER"] } },
+            select: { id: true, name: true, type: true },
+            orderBy: [{ name: "asc" }, { id: "asc" }],
+        });
+        res.status(200).json({ data });
+    } catch (error) {
+        send(res, error);
+    }
+}
+
 export async function getServicePreparation(req: AuthenticatedRequest, res: { status: (code: number) => { json: (body: unknown) => void } }, runtime: PreparationRuntime = defaultPreparation()) {
     try {
         await authorizePreparation(runtime.authorizer, runtime.store, req.user?.id, req.params.proposalId, false);

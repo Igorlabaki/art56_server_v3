@@ -75,11 +75,16 @@ export class PrismaUserRepository implements UserRepositoryInterface {
   }
 
   async delete(reference: string): Promise<User | null> {
-    return await this.prisma.user.delete({
-      where: {
-        id: reference
+    return this.prisma.$transaction(async (tx) => {
+      const memberships = await tx.userOrganization.findMany({
+        where: { userId: reference }, select: { organizationId: true }, orderBy: { organizationId: "asc" },
+      });
+      for (const { organizationId } of memberships) {
+        await tx.$queryRaw`SELECT id FROM organization WHERE id = ${organizationId} FOR UPDATE`;
       }
-    })
+      await tx.contact.updateMany({ where: { linkedUserId: reference }, data: { linkedUserId: null } });
+      return tx.user.delete({ where: { id: reference } });
+    });
   }
 
   async list({ email, organizationId }: ListUserRequestQuerySchema): Promise<User[] | null> {

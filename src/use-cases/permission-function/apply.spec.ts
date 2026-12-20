@@ -40,6 +40,9 @@ function memory() {
         venue: {
             findUnique: async () => ({ id: "house", name: "Casa", organizationId: "org" }),
         },
+        contact: {
+            findMany: async () => [],
+        },
         permissionFunction: {
             findFirst: async ({ where }: { where: { id: string; organizationId: string } }) =>
                 functions.find((row) => row.id === where.id && row.organizationId === where.organizationId) ?? null,

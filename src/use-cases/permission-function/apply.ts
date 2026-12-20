@@ -1,5 +1,6 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { changeVenueAccessInTransaction } from "../venue-access/manage";
+import type { TeamChoice } from "../venue-access/team";
 import {
     MANAGE_VENUE_ACCESS, VenueAccessError, allowedDelegation, insufficientVenuePermission,
     requireOrganizationRights, venueAccessNotFound, venueMembership, venuePermissions,
@@ -12,6 +13,7 @@ type ApplyInput = {
     functionId: string;
     mode: "venue" | "organization";
     expectedRevision?: string;
+    team?: TeamChoice;
 };
 
 export async function applyPermissionFunction(db: PrismaClient, input: ApplyInput) {
@@ -55,8 +57,9 @@ export async function applyPermissionFunctionInTransaction(tx: Prisma.Transactio
         organizationId: venue.organizationId,
         mode: input.mode,
         expectedRevision: input.expectedRevision,
+        team: input.team,
         change: {
-            action: current ? "edit" : "grant",
+            action: current && !input.team ? "edit" : "grant",
             permissions: requested,
             role: permissionFunction.name,
         },

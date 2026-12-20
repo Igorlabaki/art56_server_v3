@@ -1,8 +1,21 @@
 import { Prisma, PrismaClient, Contact, PartnerCategory } from "@prisma/client";
-import { ContactListDbQuery, ContactListSummary, ContactRepositoryInterface } from "../interface/contact-repository-interface";
+import { ContactDetails, ContactListDbQuery, ContactListSummary, ContactRepositoryInterface } from "../interface/contact-repository-interface";
 import { CreateContactRequestParams } from "../../zod/contact/create-contact-params-schema";
 import { UpdateContactRequestParams } from "../../zod/contact/update-contact-params-schema";
 import { PartnerLinkError } from "../../functions/partner-link";
+import { HttpConflictError } from "../../errors/errors-type/htttp-conflict-error";
+import { teamAccessStatus } from "../../use-cases/venue-access/team";
+
+function contactDetails({ linkedUserId: _linkedUserId, ...details }: Contact): ContactDetails {
+  return details;
+}
+
+async function lockContact(tx: Prisma.TransactionClient, id: string) {
+  const [row] = await tx.$queryRaw<Array<Pick<Contact, "type" | "linkedUserId">>>`
+    SELECT type, linkedUserId FROM contact WHERE id = ${id} FOR UPDATE
+  `;
+  return row;
+}
 
 function asPartnerCategory(category: string | null): PartnerCategory | null {
   return category as PartnerCategory;
@@ -11,9 +24,9 @@ function asPartnerCategory(category: string | null): PartnerCategory | null {
 export class PrismaContactRepository implements ContactRepositoryInterface {
   constructor(private readonly prisma: PrismaClient) { }
 
-  async create(params: CreateContactRequestParams): Promise<Contact | null> {
+  async create(params: CreateContactRequestParams): Promise<ContactDetails> {
     const { venueId, category, ...rest } = params
-    return await this.prisma.contact.create({
+    return contactDetails(await this.prisma.contact.create({
       data: {
         venue:{
           connect:{
@@ -23,55 +36,49 @@ export class PrismaContactRepository implements ContactRepositoryInterface {
         ...rest,
         ...(category !== undefined ? { category: asPartnerCategory(category) } : {}),
       },
+    }));
+  }
+
+  async delete(reference: string): Promise<ContactDetails> {
+    return this.prisma.$transaction(async (tx) => {
+      if ((await lockContact(tx, reference))?.linkedUserId) throw new HttpConflictError("Membro vinculado a uma conta");
+      if (await this.partnerHistory(tx, reference)) throw new PartnerLinkError("HISTORY");
+      return contactDetails(await tx.contact.delete({ where: { id: reference } }));
     });
   }
 
-  async delete(reference: string): Promise<Contact | null> {
-    if (await this.partnerHistory(reference)) throw new PartnerLinkError("HISTORY");
-    return await this.prisma.contact.delete({
+  async getById(reference: string): Promise<ContactDetails | null> {
+    const contact = await this.prisma.contact.findFirst({
       where: {
         id: reference,
       },
     });
+    return contact && contactDetails(contact);
   }
 
-  async getById(reference: string): Promise<Contact | null> {
-    return await this.prisma.contact.findFirst({
-      where: {
-        id: reference,
-      },
-    });
-  }
-
-  async update({ data, contactId }: UpdateContactRequestParams): Promise<Contact | null> {
-    if (data.type) {
-      const current = await this.prisma.contact.findFirst({
-        where: { id: contactId },
-        select: { type: true },
-      });
-      if (current && data.type !== current.type && await this.partnerHistory(contactId)) {
-        throw new PartnerLinkError("HISTORY");
+  async update({ data, contactId }: UpdateContactRequestParams): Promise<ContactDetails> {
+    return this.prisma.$transaction(async (tx) => {
+      const current = await lockContact(tx, contactId);
+      if (current && data.type && data.type !== current.type) {
+        if (current.linkedUserId) throw new HttpConflictError("Membro vinculado a uma conta");
+        if (await this.partnerHistory(tx, contactId)) throw new PartnerLinkError("HISTORY");
       }
-    }
-    const { category, ...rest } = data
-    return await this.prisma.contact.update({
-      where: {
-        id: contactId,
-      },
-      data: {
-        ...rest,
-        ...(category !== undefined ? { category: asPartnerCategory(category) } : {}),
-      },
+      const { category, ...rest } = data;
+      if ((data.type ?? current?.type) === "TEAM_MEMBER" && rest.whatsapp?.trim() === "") rest.whatsapp = null;
+      return contactDetails(await tx.contact.update({
+        where: { id: contactId },
+        data: { ...rest, ...(category !== undefined ? { category: asPartnerCategory(category) } : {}) },
+      }));
     });
   }
 
-  async list(query: ContactListDbQuery): Promise<{ items: Contact[]; total: number }> {
+  async list(query: ContactListDbQuery): Promise<{ items: ContactDetails[]; total: number }> {
     const where = contactListWhere(query);
     const orderBy = [{ name: "asc" as const }, { id: "asc" as const }];
 
     if (query.take === undefined) {
       const items = await this.prisma.contact.findMany({ where, orderBy });
-      return { items, total: items.length };
+      return { items: await this.withAccessStatus(query.venueId, items), total: items.length };
     }
 
     const [total, items] = await Promise.all([
@@ -84,9 +91,24 @@ export class PrismaContactRepository implements ContactRepositoryInterface {
       }),
     ]);
 
-    return { items, total };
+    return { items: await this.withAccessStatus(query.venueId, items), total };
   }
 
+  private async withAccessStatus(venueId: string, contacts: Contact[]): Promise<ContactDetails[]> {
+    const userIds = contacts.flatMap((contact) => contact.type === "TEAM_MEMBER" && contact.linkedUserId ? [contact.linkedUserId] : []);
+    const venue = userIds.length
+      ? await this.prisma.venue.findUnique({ where: { id: venueId }, select: { organizationId: true } })
+      : null;
+    const access = venue ? await this.prisma.userVenuePermission.findMany({
+      where: { venueId, userOrganization: { organizationId: venue.organizationId, userId: { in: userIds } } },
+      select: { permissions: true, userOrganization: { select: { userId: true } } },
+    }) : [];
+    const permissions = new Map(access.map((row) => [row.userOrganization.userId, row.permissions]));
+    return contacts.map((contact) => ({
+      ...contactDetails(contact),
+      ...(contact.type === "TEAM_MEMBER" && { accessStatus: teamAccessStatus(permissions.get(contact.linkedUserId ?? "")) }),
+    }));
+  }
   async summarize(query: ContactListDbQuery): Promise<ContactListSummary> {
     const rows = await this.prisma.$queryRaw<Array<{ total: bigint; withLogo: bigint; withDescription: bigint }>>(Prisma.sql`
       SELECT COUNT(*) AS total,
@@ -103,8 +125,8 @@ export class PrismaContactRepository implements ContactRepositoryInterface {
     };
   }
 
-  private async partnerHistory(contactId: string): Promise<boolean> {
-    const row = await this.prisma.partnership.findUnique({
+  private async partnerHistory(tx: Prisma.TransactionClient, contactId: string): Promise<boolean> {
+    const row = await tx.partnership.findUnique({
       where: { contactId },
       select: { id: true },
     });

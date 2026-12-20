@@ -1,5 +1,6 @@
 import { Prisma, PrismaClient } from "@prisma/client";
 import { appendVenueAudit } from "../venue-audit/store";
+import { ensureTeamContact, findTeamContact, type TeamChoice } from "./team";
 import {
     allowedDelegation, EDIT_ORG_PERMISSIONS, insufficientVenuePermission, lockAccessOrganization,
     MANAGE_VENUE_ACCESS, organizationRights, requireOrganizationRights, VenueAccessError, venueAccessNotFound,
@@ -76,7 +77,7 @@ export async function listVenueAccess(db: Prisma.TransactionClient, venueId: str
         delegablePermissions,
         canCreateFunctions,
         canViewFunctions: canCreateFunctions || rights.has(VIEW_ORG_PERMISSIONS),
-        users: items.map((row) => present(row, actor)),
+        users: await withTeamContacts(db, venueId, items.map((row) => present(row, actor))),
         nextCursor: rows.length > page.limit ? items[items.length - 1].id : null,
     };
 }
@@ -93,8 +94,47 @@ export async function listVenueAccessCandidates(db: Prisma.TransactionClient, ve
     });
     const items = rows.slice(0, page.limit);
     return {
-        users: items.map((row) => ({ userId: row.userId, name: row.user.username })),
+        users: await withTeamContacts(db, venueId, items.map((row) => ({ userId: row.userId, name: row.user.username }))),
         nextCursor: rows.length > page.limit ? items[items.length - 1].id : null,
+    };
+}
+
+async function withTeamContacts<T extends { userId: string }>(db: Prisma.TransactionClient, venueId: string, users: T[]) {
+    if (!users.length) return [];
+    const contacts = await db.contact.findMany({
+        where: { venueId, type: "TEAM_MEMBER", linkedUserId: { in: users.map(({ userId }) => userId) } },
+        select: { id: true, name: true, linkedUserId: true },
+    });
+    const byUser = new Map(contacts.map(({ linkedUserId, id, name }) => [linkedUserId, { id, name }]));
+    return users.map((user) => ({ ...user, teamContact: byUser.get(user.userId) ?? null }));
+}
+
+export async function listAvailableTeamContacts(db: Prisma.TransactionClient, venueId: string, actor: string, page: Page, mode: AccessMode, userId?: string) {
+    let organizationId: string;
+    if (mode === "venue") organizationId = (await localManager(db, venueId, actor)).venue.organizationId;
+    else {
+        const venue = await db.venue.findUnique({ where: { id: venueId }, select: { organizationId: true } });
+        if (!venue) throw venueAccessNotFound();
+        organizationId = venue.organizationId;
+        await requireOrganizationRights(db, organizationId, actor, "edit");
+    }
+    const member = userId && await db.userOrganization.findUnique({
+        where: { userId_organizationId: { userId, organizationId } }, select: { id: true },
+    });
+    if (userId && !member) throw venueAccessNotFound();
+    const linked = userId ? await findTeamContact(db, venueId, userId) : null;
+    const rows = await db.contact.findMany({
+        where: {
+            venueId, type: "TEAM_MEMBER", linkedUserId: null,
+            ...(page.cursor && { id: { gt: page.cursor } }),
+            ...(page.search && { name: { contains: page.search } }),
+        },
+        orderBy: { id: "asc" }, take: page.limit + 1, select: { id: true, name: true },
+    });
+    const contacts = rows.slice(0, page.limit);
+    return {
+        contacts, nextCursor: rows.length > page.limit ? contacts[contacts.length - 1].id : null,
+        teamContact: linked?.type === "TEAM_MEMBER" ? { id: linked.id, name: linked.name } : null,
     };
 }
 
@@ -115,7 +155,7 @@ export async function requireRemainingManager(
 
 type ChangeVenueAccess = {
     venueId: string; actor: string; userId?: string; accessId?: string; organizationId?: string;
-    expectedRevision?: string; mode: AccessMode; change: Change;
+    expectedRevision?: string; mode: AccessMode; change: Change; team?: TeamChoice;
 };
 
 export async function changeVenueAccess(db: PrismaClient, input: ChangeVenueAccess) {
@@ -145,7 +185,6 @@ export async function changeVenueAccessInTransaction(tx: Prisma.TransactionClien
     });
     if (current && mode === "venue" && protectedTarget(actor, current)) throw insufficientVenuePermission();
     if (mode === "venue" && input.userId === actor) throw insufficientVenuePermission();
-    if (change.action === "grant" && current) throw conflict("Este usuário já tem acesso à casa.");
     if (!current && change.action !== "grant") {
         if (mode === "venue" && change.action === "revoke") {
             const eligible = await tx.userOrganization.findUnique({
@@ -155,7 +194,7 @@ export async function changeVenueAccessInTransaction(tx: Prisma.TransactionClien
         }
         throw venueAccessNotFound();
     }
-    if (current && mode === "venue" && input.expectedRevision !== revision(current)) {
+    if (current && mode === "venue" && change.action !== "grant" && input.expectedRevision !== revision(current)) {
         throw conflict("O acesso mudou. Atualize a lista e tente novamente.");
     }
     const requested = change.action === "revoke" ? [] : [...new Set(change.permissions)];
@@ -181,14 +220,25 @@ export async function changeVenueAccessInTransaction(tx: Prisma.TransactionClien
         throw insufficientVenuePermission();
     }
     const label = change.action === "revoke" ? undefined : roleLabel(change.role);
+    if (change.action === "grant" && current) {
+        const team = await findTeamContact(tx, venueId, target.userId);
+        const samePermissions = before.length === after.length && before.every((permission) => after.includes(permission));
+        if (team?.type === "TEAM_MEMBER" && samePermissions && (label === undefined || label === current.role)
+            && (input.team?.mode !== "existing" || input.team.contactId === team.id)) {
+            return { row: current, user: { ...present(current, actor), teamContact: { id: team.id, name: team.name } } };
+        }
+        throw conflict("Este usuário já tem acesso à casa. Atualize a lista para editar.");
+    }
     const unchanged = current && change.action === "edit" && before.length === after.length
         && before.every((permission) => after.includes(permission))
         && (label === undefined || label === current.role);
     if (unchanged) return { row: current, user: present(current, actor) };
 
     let saved: Row;
+    let teamContact: { id: string; name: string } | undefined;
     switch (change.action) {
         case "grant":
+            teamContact = await ensureTeamContact(tx, venueId, target.userId, target.user.username, input.team);
             saved = await tx.userVenuePermission.create({
                 data: {
                     venue: { connect: { id: venueId } }, role: label, permissions: after.join(","),
@@ -224,5 +274,5 @@ export async function changeVenueAccessInTransaction(tx: Prisma.TransactionClien
             { field: "role", before: current?.role ?? null, after: change.action === "revoke" ? null : saved.role },
         ],
     });
-    return { row: saved, user: present(saved, actor) };
+    return { row: saved, user: { ...present(saved, actor), ...(teamContact && { teamContact }) } };
 }

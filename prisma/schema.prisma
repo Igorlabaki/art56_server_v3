@@ -921,7 +921,8 @@ model Contact {
   facebookUrl  String?
   tiktokUrl    String?
   url          String?
-  whatsapp     String
+  whatsapp     String?
+  linkedUserId String?
   venueId      String
   venue        Venue                @relation(fields: [venueId], references: [id], onDelete: Cascade)
   email        String?
@@ -933,6 +934,8 @@ model Contact {
   eventScales  EventServiceScaleContact[]
   partnership  Partnership?
 
+  @@unique([venueId, linkedUserId])
+  @@index([linkedUserId])
   @@index([venueId])
   @@map("contact")
 }

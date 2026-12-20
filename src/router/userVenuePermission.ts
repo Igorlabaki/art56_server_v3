@@ -3,7 +3,7 @@ import type { UserVenuePermission } from "@prisma/client";
 import { ensureAuthenticate } from "../middleware/ensureAuthenticate";
 import { listUserVenuePermissionFactory } from "../use-cases/user-venue-permission/list-user-venue-permission/factory-list-user-venue-permission";
 import prisma from "../services/prisma-client";
-import { accessActor, accessHandler, accessIdentifier, accessPermissions } from "./venue-access";
+import { accessActor, accessHandler, accessIdentifier, accessPermissions, teamChoiceSchema } from "./venue-access";
 import { changeVenueAccess } from "../use-cases/venue-access/manage";
 import { requireOrganizationRights, venueAccessDenied, venueAccessNotFound } from "../use-cases/venue-access/policy";
 import { createUserVenuePermissionSchema } from "../zod/user-venue-permission/create-user-venue-permission-params-schema";
@@ -45,6 +45,7 @@ userVenuePermissionRoutes.post("/create", accessHandler(async (req, res) => {
     const saved = await changeVenueAccess(prisma, {
         venueId, organizationId, userId, actor: accessActor(req), mode: "organization",
         change: { action: "grant", role, permissions: accessPermissions.parse(permissions) },
+        team: teamChoiceSchema.optional().parse(req.body.team),
     });
     res.status(201).json(legacyResponse(saved?.row));
 }));

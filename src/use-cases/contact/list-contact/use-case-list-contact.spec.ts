@@ -163,7 +163,7 @@ describe("listar contatos", () => {
     expect(response.data.contactList.map((item) => item.id)).toEqual(["c-a", "c-b", "c-c"]);
   });
 
-  it("query aceita pagina, busca e categoria e nao cria coluna nem indice", () => {
+  it("query aceita pagina, busca e categoria sem persistir os indicadores da lista", () => {
     const parsed = listContactRequestQuerySchema.parse({
       venueId: "venue-1",
       page: "2",
@@ -187,7 +187,7 @@ describe("listar contatos", () => {
     const schema = readFileSync(resolve(process.cwd(), "prisma/schema.prisma"), "utf8");
     const contact = schema.slice(schema.indexOf("model Contact {"), schema.indexOf("model ProposalIndication"));
     expect(contact).toContain("@@index([venueId])");
-    expect(contact.match(/@@index\(/g)).toHaveLength(1);
+    expect(contact).toContain("@@unique([venueId, linkedUserId])");
     expect(contact).not.toContain("withLogo");
   });
 });

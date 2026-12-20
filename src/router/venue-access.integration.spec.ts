@@ -21,6 +21,8 @@ import { attachmentRoutes } from "./attachment";
 import { expenseRoutes } from "./expense";
 import { s3Client } from "../services/upload-config-sw";
 import { MANAGE_VENUE_ACCESS } from "../use-cases/venue-access/policy";
+import { applyTeamBackfill, previewTeamBackfill } from "../use-cases/venue-access/team-backfill";
+import { changeVenueAccessInTransaction } from "../use-cases/venue-access/manage";
 
 const targetDatabase = process.env.EVENTHUB_ACCESS_TEST_DATABASE_URL;
 const runId = randomUUID().slice(0, 8);
@@ -110,7 +112,7 @@ describe.skipIf(!targetDatabase)("gestão de acessos com HTTP e banco MySQL desc
             data: { userOrganizationId: adminLink.id, permissions: "EDIT_ORG_PERMISSIONS,VIEW_ORG_PERMISSIONS" },
         });
         const managerAccess = await prisma.userVenuePermission.create({
-            data: { userOrganizationId: managerLink.id, venueId: house, permissions: `${MANAGE_VENUE_ACCESS},VIEW_VENUE_INFO,VIEW_VENUE_CALENDAR,VIEW_PROPOSAL_DOCUMENTS` },
+            data: { userOrganizationId: managerLink.id, venueId: house, permissions: `${MANAGE_VENUE_ACCESS},VIEW_VENUE_INFO,VIEW_VENUE_CALENDAR,VIEW_PROPOSAL_DOCUMENTS,VIEW_VENUE_CONTACTS,EDIT_VENUE_CONTACTS,VIEW_PROPOSAL_INFO` },
         });
         managerAccessId = managerAccess.id;
         await prisma.userVenuePermission.createMany({ data: [
@@ -181,16 +183,39 @@ describe.skipIf(!targetDatabase)("gestão de acessos com HTTP e banco MySQL desc
         expect((await request(scope, token(secondManager))).status).toBe(403);
         expect((await request(scope, token(outsider))).status).toBe(403);
         const candidates = await (await request(`${scope}/candidates?search=operador`, managerSession)).json();
-        expect(candidates.users).toEqual([{ userId: operator, name: "operador" }]);
+        expect(candidates.users).toEqual([{ userId: operator, name: "operador", teamContact: null }]);
         const forbiddenTarget = await request(scope, managerSession, {
             method: "POST", body: JSON.stringify({ userId: outsider, permissions: ["VIEW_VENUE_INFO"] }),
         });
         expect(forbiddenTarget.status).toBe(404);
-        const created = await request(scope, managerSession, {
+        const unlinked = await request(scope, managerSession, {
             method: "POST", body: JSON.stringify({ userId: operator, permissions: ["VIEW_VENUE_INFO"] }),
         });
-        expect(created.status).toBe(201);
-        const grant = await created.json();
+        expect(unlinked.status).toBe(409);
+        const existing = await prisma.contact.create({ data: { venueId: house, name: "Pessoa já cadastrada", type: "TEAM_MEMBER" } });
+        const history = await prisma.eventServiceScale.create({
+            data: {
+                venueId: house, proposalId, serviceId: "historical-service", dateEventId: "historical-date", cycle: 1,
+                contacts: { create: { contactId: existing.id, position: 0 } },
+            },
+            select: { contacts: { select: { id: true } } },
+        });
+        const foreign = await prisma.contact.create({ data: { venueId: otherHouse, name: "Equipe de outra casa", type: "TEAM_MEMBER" } });
+        const grantContact = (contactId: string) => request(scope, managerSession, {
+            method: "POST", body: JSON.stringify({
+                userId: operator, permissions: ["VIEW_VENUE_INFO"], team: { mode: "existing", contactId },
+            }),
+        });
+        expect((await grantContact(foreign.id)).status).toBe(409);
+        const competing = await Promise.all([grantContact(existing.id), grantContact(existing.id)]);
+        expect(competing.map((item) => item.status)).toEqual([201, 201]);
+        const grant = await competing[0].json();
+        expect(await competing[1].json()).toEqual(grant);
+        const listed = await request(`/contact/list?venueId=${house}&type=TEAM_MEMBER`, managerSession);
+        expect((await listed.json()).data.contactList).toContainEqual(expect.objectContaining({ id: existing.id, accessStatus: "USER", whatsapp: null }));
+        const preparation = await request(`/proposal/service-preparation/${proposalId}/contacts`, managerSession);
+        expect((await preparation.json()).data).toContainEqual({ id: existing.id, name: existing.name, type: "TEAM_MEMBER" });
+        expect((await request(`/contact/delete/${existing.id}`, managerSession, { method: "DELETE" })).status).toBe(409);
         expect((await request(houseDetails, oldOperatorSession)).status).toBe(200);
         expect((await request(scope, oldOperatorSession)).status).toBe(403);
         const targetPath = `${scope}/${operator}`;
@@ -253,6 +278,16 @@ describe.skipIf(!targetDatabase)("gestão de acessos com HTTP e banco MySQL desc
         expect((await request(`/venue/getById?venueId=${otherHouse}&userId=${operator}`, oldOperatorSession)).status).toBe(200);
         expect(await prisma.userOrganization.findUnique({ where: { id: operatorMembership } })).not.toBeNull();
         expect(await prisma.venueAccessAudit.count({ where: { venueId: house, targetUserId: operator } })).toBe(3);
+        const revokedList = await request(`/contact/list?venueId=${house}&type=TEAM_MEMBER`, managerSession);
+        expect((await revokedList.json()).data.contactList).toContainEqual(expect.objectContaining({ id: existing.id, accessStatus: "NO_ACCESS" }));
+        const restored = await request(scope, managerSession, {
+            method: "POST", body: JSON.stringify({ userId: operator, permissions: ["VIEW_VENUE_INFO"] }),
+        });
+        expect(restored.status).toBe(201);
+        expect(await prisma.contact.findUnique({ where: { venueId_linkedUserId: { venueId: house, linkedUserId: operator } } }))
+            .toMatchObject({ id: existing.id });
+        expect(await prisma.eventServiceScaleContact.findUnique({ where: { id: history.contacts[0].id } }))
+            .toMatchObject({ contactId: existing.id });
     });
 
     it("guarda a administração de acessos e preserva o último gestor", async () => {
@@ -264,11 +299,58 @@ describe.skipIf(!targetDatabase)("gestão de acessos com HTTP e banco MySQL desc
         expect(await prisma.userVenuePermission.findUnique({ where: { id: managerAccessId } })).not.toBeNull();
     });
 
+    it("migra a amostra de nove acessos e três membros para doze membros, sem duplicar na reexecução", async () => {
+        const sample = await createHouse("amostra-equipe", organizationId);
+        for (let index = 0; index < 9; index++) {
+            const userId = await createUser(`amostra-${index}`);
+            const membership = await prisma.userOrganization.create({ data: { userId, organizationId } });
+            await prisma.userVenuePermission.create({
+                data: { userOrganizationId: membership.id, venueId: sample, permissions: index === 0
+                    ? `${MANAGE_VENUE_ACCESS},VIEW_VENUE_CONTACTS` : "VIEW_VENUE_INFO" },
+            });
+        }
+        await prisma.contact.createMany({ data: ["Arlete", "Lucas", "Matheus"].map((name) => ({ name, venueId: sample, type: "TEAM_MEMBER" })) });
+        const original = await previewTeamBackfill(prisma, sample);
+        expect(original.totals).toEqual({ accounts: 9, team: 3, withoutTeam: 9, withoutAccess: 3 });
+        const plan = {
+            venueId: sample,
+            decisions: original.pending.map(({ userId, accessId, revision }) => ({
+                userId, accessId, revision, team: { mode: "create" as const },
+            })),
+        };
+        expect((await applyTeamBackfill(prisma, plan)).map((item) => item.status)).toEqual(Array(9).fill("applied"));
+        expect((await applyTeamBackfill(prisma, plan)).map((item) => item.status)).toEqual(Array(9).fill("already-applied"));
+        const after = await previewTeamBackfill(prisma, sample);
+        expect(after.totals).toEqual({ accounts: 9, team: 12, withoutTeam: 0, withoutAccess: 3 });
+        expect(after.team.filter((item) => item.linkedUserId === null)).toEqual(original.team);
+        const managerId = userIds[userIds.length - 9];
+        const response = await request(`/contact/list?venueId=${sample}&type=TEAM_MEMBER`, token(managerId));
+        expect(response.status).toBe(200);
+        const listed = (await response.json()).data.contactList;
+        expect(listed.map((item: { accessStatus: string }) => item.accessStatus).sort())
+            .toEqual(["ADMIN", ...Array(3).fill("NO_ACCESS"), ...Array(8).fill("USER")]);
+    });
+
+    it("reverte o acesso, o membro e a auditoria se a transação falha após conceder", async () => {
+        const userId = await createUser("rollback");
+        const membership = await prisma.userOrganization.create({ data: { userId, organizationId } });
+        await expect(prisma.$transaction(async (tx) => {
+            await changeVenueAccessInTransaction(tx, {
+                venueId: house, userId, actor: admin, mode: "organization", team: { mode: "create" },
+                change: { action: "grant", permissions: ["VIEW_VENUE_INFO"] },
+            });
+            throw new Error("falha da fixture");
+        })).rejects.toThrow("falha da fixture");
+        expect(await prisma.userVenuePermission.count({ where: { userOrganizationId: membership.id, venueId: house } })).toBe(0);
+        expect(await prisma.contact.count({ where: { venueId: house, linkedUserId: userId } })).toBe(0);
+        expect(await prisma.venueAccessAudit.count({ where: { venueId: house, targetUserId: userId } })).toBe(0);
+    });
+
     it("serializa duas revogações administrativas e mantém um gestor", async () => {
         const session = token(admin);
         const grant = await request("/userVenuePermission/create", session, {
             method: "POST",
-            body: JSON.stringify({ venueId: house, organizationId, userId: secondManager, permissions: [MANAGE_VENUE_ACCESS] }),
+            body: JSON.stringify({ venueId: house, organizationId, userId: secondManager, permissions: [MANAGE_VENUE_ACCESS], team: { mode: "create" } }),
         });
         expect(grant.status).toBe(201);
         const active = await grant.json();

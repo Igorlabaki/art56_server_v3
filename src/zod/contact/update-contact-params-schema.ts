@@ -16,7 +16,7 @@ const updateContactObject = z.object({
         facebookUrl: z.string().optional(),
         tiktokUrl: z.string().optional(),
         url: z.string().optional(),
-        whatsapp: z.string().optional(),
+        whatsapp: z.string().nullable().optional(),
         email: z.string().email().optional().or(z.literal("")),
         type: z.nativeEnum(ContactType).optional(),
         category: z.string().nullable().optional(),

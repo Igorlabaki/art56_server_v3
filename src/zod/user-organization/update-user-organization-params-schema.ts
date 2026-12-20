@@ -5,6 +5,7 @@ export const updateUserOrganizationSchema = z.object({
     venuesPermissions: z.array(
         z.object({
             venueId: z.string(),
+            team: z.unknown().optional(),
             permissions: z.array(
                 z.string()
             ),

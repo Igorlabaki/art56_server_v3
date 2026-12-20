@@ -1,6 +1,7 @@
 import { Prisma, PrismaClient } from "@prisma/client";
 import { appendVenueAudit } from "../venue-audit/store";
 import { changeVenueAccessInTransaction, requireRemainingManager } from "./manage";
+import type { TeamChoice } from "./team";
 import {
     EDIT_ORG_PERMISSIONS, lockAccessOrganization, MANAGE_VENUE_ACCESS, requireOrganizationRights,
     VenueAccessError, venueAccessNotFound, venuePermissions,
@@ -59,18 +60,19 @@ export async function removeOrganizationMember(db: PrismaClient, membershipId: s
 }
 
 export async function updateOrganizationVenueAccess(
-    db: PrismaClient, membershipId: string, actor: string, changes: Array<{ venueId: string; permissions: string[] }>,
+    db: PrismaClient, membershipId: string, actor: string, changes: Array<{ venueId: string; permissions: string[]; team?: TeamChoice }>,
 ) {
     const membership = await db.userOrganization.findUnique({ where: { id: membershipId } });
     if (!membership) throw venueAccessNotFound();
     return editAccessOrganization(db, membership.organizationId, actor, async (tx) => {
-        for (const { venueId, permissions } of changes) {
+        for (const { venueId, permissions, team } of changes) {
             const existing = await tx.userVenuePermission.findUnique({
                 where: { userOrganizationId_venueId: { userOrganizationId: membershipId, venueId } },
                 select: { id: true },
             });
             await changeVenueAccessInTransaction(tx, {
                 venueId, organizationId: membership.organizationId, userId: membership.userId, actor, mode: "organization",
+                team,
                 change: { action: existing ? "edit" : "grant", permissions },
             });
         }
