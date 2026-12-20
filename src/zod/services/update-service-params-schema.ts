@@ -18,6 +18,7 @@ export const updateServiceSchema = z.object({
         description,
         menu: serviceMenuSchema.optional(),
         gallery: serviceGallerySchema.optional(),
+        warnWhenTeamMissing: z.boolean().optional(),
         rpaRequired: z.preprocess((value) => {
             if (value == null || value === "") return undefined;
             return value === true || value === "true";

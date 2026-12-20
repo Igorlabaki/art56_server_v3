@@ -395,10 +395,14 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
       }
     });
     if (!proposal) return null;
-    const { optionSet, ...details } = proposal;
-    if (!optionSet) return { ...details, optionSet: null };
+    const { optionSet, proposalServices, ...details } = proposal;
+    const publicLines = proposalServices.map(({ service, ...line }) => {
+      const { warnWhenTeamMissing: _internal, ...publicService } = service;
+      return { ...line, service: publicService };
+    });
+    if (!optionSet) return { ...details, proposalServices: publicLines, optionSet: null };
     const { draft, ...publication } = optionSet;
-    return { ...details, optionSet: { ...publication, draftOptionCount: Array.isArray(draft) ? draft.length : 0 } };
+    return { ...details, proposalServices: publicLines, optionSet: { ...publication, draftOptionCount: Array.isArray(draft) ? draft.length : 0 } };
   }
 
   async getPresentation(proposalId: string): Promise<ProposalPresentationRecord | null> {

@@ -17,8 +17,8 @@ class FakeRepository implements ServiceRepositoryInterface {
 
   async list({ venueId }: { venueId: string }) {
     return [
-      { id: "limpeza", name: "Limpeza", venueId },
-      { id: "led", name: "Painel de LED", venueId },
+      { id: "limpeza", name: "Limpeza", venueId, warnWhenTeamMissing: true },
+      { id: "led", name: "Painel de LED", venueId, warnWhenTeamMissing: false },
     ] as never;
   }
 
@@ -78,6 +78,7 @@ describe("listagem de servicos com contratacao", () => {
     const services = result.data.serviceList ?? [];
     expect(services.find((service) => service.id === "limpeza")?.contractedCount).toBe(2);
     expect(services.find((service) => service.id === "led")?.contractedCount).toBe(0);
+    expect(services.map(service => service.warnWhenTeamMissing)).toEqual([true, false]);
   });
 
   it("duas linhas da mesma proposta contam uma vez", async () => {
@@ -107,6 +108,7 @@ describe("listagem de servicos com contratacao", () => {
     for (const response of [anonymous, otherVenue, editor]) {
       expect(response.success).toBe(true);
       expect(response.data.serviceList?.every((service) => !("contractedCount" in service))).toBe(true);
+      expect(response.data.serviceList?.every(service => !("warnWhenTeamMissing" in service))).toBe(true);
     }
     expect(readOptionalUserId({ headers: { authorization: "Bearer nao-e-jwt" } } as never)).toBeNull();
   });

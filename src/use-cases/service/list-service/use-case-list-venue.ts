@@ -4,7 +4,7 @@ import { ServiceRepositoryInterface } from "../../../repositories/interface/serv
 import { ListServiceRequestQuerySchema } from "../../../zod/services/list-service-query-schema";
 import { ServiceAuthorizer } from "../service-authorizer";
 
-type ListedService = Service & { contractedCount?: number };
+type ListedService = Omit<Service, "warnWhenTeamMissing"> & { contractedCount?: number; warnWhenTeamMissing?: boolean };
 
 class ListServicesUseCase {
   constructor(
@@ -17,7 +17,7 @@ class ListServicesUseCase {
     const canView = userId ? await this.authorizer.canView(userId, query.venueId) : false;
     const listed: ListedService[] | null = canView && serviceList
       ? await this.withCounts(query.venueId, serviceList)
-      : serviceList;
+      : serviceList?.map(({ warnWhenTeamMissing: _internal, ...service }) => service) ?? null;
 
     return {
       success: true,

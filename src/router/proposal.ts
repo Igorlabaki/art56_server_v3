@@ -22,6 +22,7 @@ import { AuthenticatedRequest } from "../types/authenticated-request";
 import { handleErrors } from "../errors/error-handler";
 import { acceptServiceRevision, publishServiceRevision, readServiceRevision, serviceRevisionInput } from "../use-cases/proposal/proposal-service-revision";
 import { getServicePreparation, postServicePreparationConfirm, putServicePreparation } from "../use-cases/proposal/prepare-event-services/http";
+import { getProposalEventPendencies } from "../use-cases/event-pendencies/http";
 import { managePoll, managePublicOptionPoll, readPoll, readPublicOptionPoll, votePoll, writePublicPollVote } from "../use-cases/proposal/proposal-option-polls";
 import {
     chooseProposalOption, confirmPublicProposalOption, readProposalOptionEditor,
@@ -31,6 +32,7 @@ import {
 
 
 const proposalRoutes = Router()
+proposalRoutes.get("/:proposalId/event-pendencies", ensureAuthenticate, getProposalEventPendencies);
 const readProposal = ["VIEW_PROPOSAL_INFO", "VIEW_VENUE_PROPOSALS", "VIEW_VENUE_EVENTS", "VIEW_VENUE_CALENDAR"];
 const editProposal = ["EDIT_PROPOSAL_INFO", "EDIT_VENUE_PROPOSALS"];
 const updateProposalScope = requireResourceScope((req) => req.body.proposalId, proposalVenue, editProposal, (req) => req.body.data?.venueId);

@@ -39,8 +39,12 @@ import { organizationRights, insufficientVenuePermission, venueMembership } from
 import prisma from "../services/prisma-client";
 import { venueAuditRoutes } from "./venue-audit";
 import { proposalAuditContext } from "../use-cases/venue-audit/proposal-audit";
+import { getEventPendencySettings, getVenueEventPendencies, putEventPendencySettings } from "../use-cases/event-pendencies/http";
 
 const venueRoutes = Router()
+venueRoutes.get("/:venueId/event-pendency-settings", ensureAuthenticate, requireVenueScope(venueParam, ["EDIT_VENUE_INFO"]), getEventPendencySettings);
+venueRoutes.put("/:venueId/event-pendency-settings", ensureAuthenticate, requireVenueScope(venueParam, ["EDIT_VENUE_INFO"]), putEventPendencySettings);
+venueRoutes.get("/:venueId/event-pendencies", ensureAuthenticate, getVenueEventPendencies);
 venueRoutes.use("/:venueId/audit-events", venueAuditRoutes);
 venueRoutes.get("/:venueId/schedule/opportunities", ensureAuthenticate, async (req, res) => {
     await scheduleOpportunitiesController(req, res);

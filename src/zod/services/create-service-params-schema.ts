@@ -18,6 +18,7 @@ export const createServiceSchema = z.object({
     imageUrl: z.string().optional().nullable(),
     photoId: z.string().trim().min(1).optional().nullable(),
     venueId: z.string(),
+    warnWhenTeamMissing: z.boolean().optional(),
     rpaRequired: z.preprocess((value) => value === true || value === "true", z.boolean()).optional().default(false),
     rpaMinPeople: z.preprocess(
         (value) => (value === "" || value == null ? undefined : value),

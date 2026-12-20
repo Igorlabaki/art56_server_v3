@@ -398,6 +398,7 @@ model Service {
   venueId          String
   rpaRequired      Boolean            @default(false)
   rpaMinPeople     Int?
+  warnWhenTeamMissing Boolean         @default(false)
   proposalServices ProposalService[]
   venue            Venue              @relation(fields: [venueId], references: [id], onDelete: Cascade)
 
@@ -731,9 +732,21 @@ model Venue {
   partnerMovements       PartnerMovement[]
   partnerAudits          PartnerAudit[]
   eventServiceScales     EventServiceScale[]
+  eventPendenciesSettings VenueEventPendenciesSettings?
 
   @@index([organizationId])
   @@map("venue")
+}
+
+model VenueEventPendenciesSettings {
+  venueId      String  @id
+  leadDays     BigInt  @default(7)
+  warnGuests   Boolean @default(true)
+  warnWorkers  Boolean @default(true)
+  warnSchedule Boolean @default(true)
+  venue        Venue   @relation(fields: [venueId], references: [id], onDelete: Cascade)
+
+  @@map("venue_event_pendencies_settings")
 }
 
 model VenueLink {
