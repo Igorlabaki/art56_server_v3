@@ -290,6 +290,73 @@ describe.skipIf(!targetDatabase)("gestão de acessos com HTTP e banco MySQL desc
             .toMatchObject({ contactId: existing.id });
     });
 
+    it("projeta somente a escala confirmada do solicitante na data certa da Agenda", async () => {
+        await prisma.proposal.update({ where: { id: proposalId }, data: { approved: true } });
+        const dates = await Promise.all([6, 7].map((day) => prisma.dateEvent.create({
+            data: {
+                venueId: house, proposalId, type: "EVENT", title: `Compromisso ${day}`,
+                startDate: new Date(Date.UTC(2027, 0, day, 15)), endDate: new Date(Date.UTC(2027, 0, day, 18)),
+            },
+        })));
+        const contact = await prisma.contact.create({ data: { venueId: house, name: "Membro da agenda", linkedUserId: manager, type: "TEAM_MEMBER" } });
+        const [reception, security, removed, closed] = await Promise.all(
+            ["Recepção", "Segurança", "Limpeza", "Fotografia"].map(name => prisma.service.create({ data: { venueId: house, name, price: 10 } })),
+        );
+        await prisma.proposalService.createMany({ data: [
+            { proposalId, serviceId: reception.id, serviceName: "Recepcionista" },
+            { proposalId, serviceId: security.id },
+            { proposalId, serviceId: closed.id },
+        ] });
+        await prisma.userVenuePermission.updateMany({
+            where: { venueId: house, userOrganizationId: operatorMembership },
+            data: { permissions: "VIEW_VENUE_CALENDAR" },
+        });
+
+        async function createScale(serviceId: string, dateEventId: string, state: "confirmed" | "draft" | "ended") {
+            return prisma.eventServiceScale.create({ data: {
+                venueId: house, proposalId, serviceId, dateEventId, cycle: 1,
+                activeKey: state === "ended" ? null : `${serviceId}:${dateEventId}`,
+                confirmedAt: state === "draft" ? null : new Date(), endedAt: state === "ended" ? new Date() : null,
+                contacts: { create: { contactId: contact.id, position: 0 } },
+            } });
+        }
+        const first = dates[0].id;
+        const second = dates[1].id;
+        const assigned = await createScale(reception.id, second, "confirmed");
+        await createScale(reception.id, first, "draft");
+        await createScale(security.id, second, "confirmed");
+        await createScale(removed.id, second, "confirmed");
+        await createScale(closed.id, second, "ended");
+
+        const detailed = `/dateEvent/list?venueId=${house}&includeDetails=true`;
+        async function assignments(actor: string, path = detailed) {
+            const response = await request(path, token(actor));
+            expect(response.status).toBe(200);
+            expect(response.headers.get("cache-control")).toBe("private, no-store");
+            const rows = (await response.json()).data.dateEventList;
+            return rows.map((row: { id: string; myConfirmedServices: unknown }) => [row.id, row.myConfirmedServices]);
+        }
+        expect((await request(detailed)).status).toBe(401);
+        expect((await request(detailed, token(outsider))).status).toBe(403);
+        expect((await request(detailed.replace(house, otherHouse), token(manager))).status).toBe(403);
+        expect(await assignments(manager)).toEqual([
+            [first, []], [second, [{ serviceId: reception.id, name: "Recepcionista" }, { serviceId: security.id, name: "Segurança" }]],
+        ]);
+        expect(await assignments(operator)).toEqual([[first, []], [second, []]]);
+        expect(await assignments(operator, `${detailed}&userId=${manager}`)).toEqual([[first, []], [second, []]]);
+        const summary = await request(`/dateEvent/list?venueId=${house}`, token(manager));
+        expect((await summary.json()).data.dateEventList[0]).not.toHaveProperty("myConfirmedServices");
+
+        await prisma.eventServiceScale.update({ where: { id: assigned.id }, data: { confirmedAt: null } });
+        expect(await assignments(manager)).toEqual([[first, []], [second, [{ serviceId: security.id, name: "Segurança" }]]]);
+        await prisma.eventServiceScale.update({ where: { id: assigned.id }, data: { confirmedAt: new Date() } });
+        expect((await assignments(manager))[1][1]).toEqual([
+            { serviceId: reception.id, name: "Recepcionista" }, { serviceId: security.id, name: "Segurança" },
+        ]);
+        await prisma.proposal.update({ where: { id: proposalId }, data: { approved: false } });
+        expect(await assignments(manager)).toEqual([[first, []], [second, []]]);
+    });
+
     it("guarda a administração de acessos e preserva o último gestor", async () => {
         const path = `/userVenuePermission/delete/${managerAccessId}`;
         expect((await request(path, token(manager), { method: "DELETE" })).status).toBe(403);

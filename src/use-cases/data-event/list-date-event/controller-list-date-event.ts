@@ -11,6 +11,7 @@ class ListDateEventController {
     try {
       const query: ListDateEventRequestQuerySchema = listDateEventRequestQuerySchema
         .parse(req.query);
+      if (query.includeDetails) resp.setHeader("Cache-Control", "private, no-store");
 
       // Esperar a execução do caso de uso
       const response = await this.listDateEventsUseCase.execute(query, req.user?.id);

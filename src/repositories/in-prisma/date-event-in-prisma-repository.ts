@@ -9,6 +9,7 @@ import { ListDateEventRequestQuerySchema } from "../../zod/dataEvent/list-date-e
 import { UpdateDateEventDbSchema } from "../../zod/dataEvent/update-date-event-db-schema";
 import { auditRequestActorId } from "../../use-cases/venue-audit/proposal-audit";
 import { appendVenueAudit } from "../../use-cases/venue-audit/store";
+import { readPersonalAgendaScales } from "./read-personal-agenda-scales";
 
 async function recordDateEvent(db: Prisma.TransactionClient, before: DateEvent | null, after: DateEvent | null) {
   const actorId = auditRequestActorId();
@@ -166,13 +167,20 @@ export class PrismaDateEventRepository implements DateEventRepositoryInterface {
 
     if (!details) return events;
 
+    const personalScales = venueId
+      ? await readPersonalAgendaScales(this.prisma, venueId, details.viewerUserId,
+        events.filter((event) => event.venueId === venueId && event.proposal?.venueId === venueId))
+      : undefined;
+
     return events.map((event) => {
-      if (!event.proposal || event.proposal.venueId !== event.venueId) return { ...event, proposal: null };
+      const myConfirmedServices = personalScales?.get(event.id) ?? [];
+      if (!event.proposal || event.proposal.venueId !== event.venueId) return { ...event, proposal: null, myConfirmedServices };
 
       const { venueId, email, whatsapp, rentalCategoryId, optionSet, ...proposal } = event.proposal;
       const visit = event.type === "VISIT";
       return {
         ...event,
+        myConfirmedServices,
         proposal: {
           ...proposal,
           ...(visit && canViewPersonalInfo && { email }),

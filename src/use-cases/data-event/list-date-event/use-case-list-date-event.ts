@@ -46,6 +46,7 @@ class ListDateEventsUseCase {
 
     const canViewProposal = permissions.has("VIEW_PROPOSAL_INFO");
     return {
+      viewerUserId: userId,
       canViewProposal,
       canViewPersonalInfo: canViewProposal && permissions.has("VIEW_PROPOSAL_PERSONAL_INFO"),
       canMessage: permissions.has("SEND_PROPOSAL_TEXT"),

@@ -39,11 +39,15 @@ export interface VisitStudyVisitRow {
 }
 
 export interface DateEventListDetails {
+  viewerUserId: string;
   canViewProposal: boolean;
   canViewPersonalInfo: boolean;
   canMessage: boolean;
   canEditProposalDates: boolean;
 }
+
+export type ConfirmedAgendaService = { serviceId: string; name: string };
+export type DateEventListItem = DateEvent & { myConfirmedServices?: ConfirmedAgendaService[] };
 
 export interface DateEventRepositoryInterface {
   delete: (params: string) => Promise<DateEvent | null>
@@ -51,7 +55,7 @@ export interface DateEventRepositoryInterface {
   update: (params: UpdateDateEventDbSchema) => Promise<DateEvent | null> 
   create: (params: CreateDateEventDbSchema) => Promise<DateEvent | null>
   checkAvailability: (reference: ValidateDateParam) => Promise<DateEvent | null>;
-  list: (query: ListDateEventRequestQuerySchema, details?: DateEventListDetails) => Promise<DateEvent[] | null>
+  list: (query: ListDateEventRequestQuerySchema, details?: DateEventListDetails) => Promise<DateEventListItem[] | null>
   occupancyRows: (query: OccupancyRowsQuery) => Promise<OccupancyReportRow[]>
   visitStudyVisits: (query: VisitStudyVisitsQuery) => Promise<VisitStudyVisitRow[]>
 }

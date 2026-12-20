@@ -32,14 +32,14 @@ export function planEventServicePreparation(input: {
         return { enabled: false, reason: "not-event", dates: [], services: [] };
     }
     const dates = input.dates.filter((date) => closingDateTypes.includes(date.type));
-    const services = servicesFromLines(input.lines);
+    const services = preparationServicesFromLines(input.lines);
     if (!dates.length) {
         return { enabled: false, reason: "no-operational-date", dates: [], services };
     }
     return { enabled: true, dates, services };
 }
 
-function servicesFromLines(lines: PreparationLine[]) {
+export function preparationServicesFromLines(lines: PreparationLine[]) {
     const grouped = new Map<string, PreparationLine[]>();
     for (const line of lines) {
         const current = grouped.get(line.serviceId) ?? [];

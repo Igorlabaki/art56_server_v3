@@ -41,7 +41,7 @@ describe("dados do orçamento na lista da Agenda", () => {
     const { list, getUserVenuePermission, useCase } = setup(permissions);
     await useCase.execute(query, "user-a");
     expect(getUserVenuePermission).toHaveBeenCalledWith({ venueId: "venue-a", userId: "user-a", organizationId: "organization-a" });
-    expect(list).toHaveBeenCalledWith(query, details);
+    expect(list).toHaveBeenCalledWith(query, { ...details, viewerUserId: "user-a" });
   });
 
   it("omite detalhes de outro espaço e mantém o contato restrito às visitas", async () => {
@@ -54,7 +54,7 @@ describe("dados do orçamento na lista da Agenda", () => {
     ]);
     const repository = new PrismaDateEventRepository({ dateEvent: { findMany } } as unknown as PrismaClient);
     const events = await repository.list(query, {
-      canViewProposal: false, canViewPersonalInfo: false, canMessage: true, canEditProposalDates: true,
+      viewerUserId: "user-a", canViewProposal: false, canViewPersonalInfo: false, canMessage: true, canEditProposalDates: true,
     });
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { venueId: "venue-a" },
@@ -66,5 +66,6 @@ describe("dados do orçamento na lista da Agenda", () => {
       null,
       null,
     ]);
+    expect(events.every((event) => "myConfirmedServices" in event && event.myConfirmedServices?.length === 0)).toBe(true);
   });
 });
