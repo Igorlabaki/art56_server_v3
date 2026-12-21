@@ -77,7 +77,7 @@ export function nameFields(raw: string, limit: 120 | 180) {
     return { name, nameKey: name.toLowerCase() };
 }
 
-export function nameSearch(q: string): Prisma.VenueDocumentItemWhereInput {
+export function nameSearch(q: string) {
     const terms = q.normalize("NFC").toLowerCase().trim().split(/\s+/).filter(Boolean);
     if (!terms.length) return {};
     return {

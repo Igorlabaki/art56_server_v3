@@ -127,9 +127,10 @@ export async function presentItem(db: Db, a: Viewer, item: VenueDocumentItem, as
     if (!asset || !canSeePath(a, path)) return null;
     try {
         const source = await readAsset(db, a, asset);
+        const mime = source.mime ?? asset.mime;
         return {
             id: item.id, name: item.name, revision: item.revision, folderId: item.folderId, kind: source.kind,
-            mime: source.mime ?? asset.mime, createdAt: item.createdAt, createdBy: item.createdBy, path: path.map(publicFolder),
+            mime, format: fileFormat(mime, source.name, item.name), createdAt: item.createdAt, createdBy: item.createdBy, path: path.map(publicFolder),
         };
     } catch (error) {
         const status = (error as { status?: number }).status;
@@ -138,48 +139,105 @@ export async function presentItem(db: Db, a: Viewer, item: VenueDocumentItem, as
     }
 }
 
-export async function entries(db: Db, a: Viewer, folderId: string | null, q: string, cursor?: string) {
+function fileFormat(mime: string | null, sourceName: string, displayName: string) {
+    const type = mime?.split(";")[0].trim().toLowerCase();
+    if (type && type !== "application/octet-stream") {
+        if (type === "application/pdf") return "pdf";
+        if (type === "application/xml" || type === "text/xml") return "xml";
+        return type.startsWith("image/") ? "image" : "other";
+    }
+    for (const name of [sourceName, displayName]) {
+        if (/\.pdf$/i.test(name)) return "pdf";
+        if (/\.xml$/i.test(name)) return "xml";
+        if (/\.(jpe?g|png|webp|gif|avif|heic|heif|bmp|tiff?)$/i.test(name)) return "image";
+    }
+    return "other";
+}
+
+type Sort = "name" | "recent" | "oldest";
+type SortRow = { nameKey: string; createdAt: Date; id: string };
+type FileFilter = "pdf" | "image" | "xml" | "other";
+
+function listingOrder(sort: Sort) {
+    const key = sort === "name" ? "nameKey" : "createdAt";
+    const direction = sort === "recent" ? "desc" : "asc";
+    const orderBy = (key === "nameKey" ? [{ nameKey: direction }, { id: direction }] :
+        [{ createdAt: direction }, { id: direction }]) satisfies Prisma.VenueDocumentItemOrderByWithRelationInput[];
+    return {
+        orderBy,
+        after(row: SortRow) {
+            const compare = direction === "desc" ? "lt" : "gt";
+            const field = key === "nameKey" ? { nameKey: { [compare]: row.nameKey } } : { createdAt: { [compare]: row.createdAt } };
+            const equal = key === "nameKey" ? { nameKey: row.nameKey } : { createdAt: row.createdAt };
+            return { OR: [field, { ...equal, id: { [compare]: row.id } }] };
+        },
+    };
+}
+
+async function* listBatches<Row extends SortRow>(fetch: (after: SortRow | null) => Promise<Row[]>, after: SortRow | null = null) {
+    while (true) {
+        const rows = await fetch(after);
+        if (rows.length) yield rows;
+        if (rows.length < 75) return;
+        after = rows[rows.length - 1];
+    }
+}
+
+async function* readableItems(db: Db, a: Viewer, where: Prisma.VenueDocumentItemWhereInput,
+    path: VenueDocumentFolder[], sort: Sort, cursor?: string) {
+    const order = listingOrder(sort);
+    const paths = new Map<string | null, Promise<VenueDocumentFolder[] | undefined>>([[folderOf(path), Promise.resolve(path)]]);
+
+    function itemPath(row: VenueDocumentItem) {
+        const cached = paths.get(row.folderId);
+        if (cached) return cached;
+        const found = folderPath(db, a.venueId, row.folderId).catch((error: unknown) => {
+            if ((error as { status?: number }).status !== 404) throw error;
+            return undefined;
+        });
+        paths.set(row.folderId, found);
+        return found;
+    }
+
+    const previous = cursor ? await db.venueDocumentItem.findFirst({ where: { ...where, id: cursor } }) : null;
+    if (cursor && !previous) unavailable();
+    if (previous) {
+        const previousPath = await itemPath(previous);
+        const assets = await groupAssets(db, a, [previous]);
+        if (!previousPath || !await presentItem(db, a, previous, assets.get(previous.assetId), previousPath)) unavailable();
+    }
+    for await (const rows of listBatches((after) => db.venueDocumentItem.findMany({
+        where: { AND: [where, ...(after ? [order.after(after)] : [])] }, orderBy: order.orderBy, take: 75,
+    }), previous)) {
+        const assets = await groupAssets(db, a, rows);
+        for (let offset = 0; offset < rows.length; offset += 8) {
+            const visible = await Promise.all(rows.slice(offset, offset + 8).map(async (row) => {
+                const asset = assets.get(row.assetId);
+                const rowPath = asset && await itemPath(row);
+                return rowPath ? presentItem(db, a, row, asset, rowPath) : null;
+            }));
+            for (const item of visible) if (item) yield item;
+        }
+    }
+}
+
+export async function entries(db: Db, a: Viewer, folderId: string | null, q: string, cursor?: string,
+    sort: Sort = "name", format?: FileFilter) {
     const path = await folderPath(db, a.venueId, folderId);
     requirePath(a, path);
     const where: Prisma.VenueDocumentItemWhereInput = {
-        venueId: a.venueId, activeSlot: 1, ...(q ? nameSearch(q) : { folderId }),
+        venueId: a.venueId, activeSlot: 1, ...(q ? nameSearch(q) : { folderKey: folderKey(folderId) }),
     };
-    let after = cursor ? await db.venueDocumentItem.findFirst({
-        where: { ...where, id: cursor }, select: { id: true, nameKey: true },
-    }) : null;
-    const items: Array<NonNullable<Awaited<ReturnType<typeof presentItem>>>> = [];
-    const paths = new Map<string | null, VenueDocumentFolder[]>([[folderId, path]]);
-    let lastProcessed: { id: string; nameKey: string } | null = after;
-    let exhausted = false;
-    while (items.length < 50) {
-        const rows = await db.venueDocumentItem.findMany({
-            where: { ...where, ...(after ? { OR: [{ nameKey: { gt: after.nameKey } }, { nameKey: after.nameKey, id: { gt: after.id } }] } : {}) },
-            orderBy: [{ nameKey: "asc" }, { id: "asc" }], take: 75,
-        });
-        const assets = await groupAssets(db, a, rows);
-        for (const row of rows) {
-            lastProcessed = row;
-            let rowPath = paths.get(row.folderId);
-            if (!rowPath) {
-                rowPath = await folderPath(db, a.venueId, row.folderId).catch((error: { status?: number }) => {
-                    if (error.status === 404) return undefined;
-                    throw error;
-                });
-                if (!rowPath) continue;
-                paths.set(row.folderId, rowPath);
-            }
-            const visible = await presentItem(db, a, row, assets.get(row.assetId), rowPath);
-            if (visible) items.push(visible);
-            if (items.length === 50) break;
-        }
-        if (items.length === 50) break;
-        if (rows.length < 75) {
-            exhausted = true;
+    const page: Array<NonNullable<Awaited<ReturnType<typeof presentItem>>>> = [];
+    let nextCursor: string | null = null;
+    for await (const item of readableItems(db, a, where, path, sort, cursor)) {
+        if (format && item.format !== format) continue;
+        if (page.length === 50) {
+            nextCursor = page[49].id;
             break;
         }
-        after = rows.at(-1)!;
+        page.push(item);
     }
-    const page = items;
     const authors = await db.user.findMany({
         where: { id: { in: [...new Set(page.map(({ createdBy }) => createdBy))] } },
         select: { id: true, username: true },
@@ -187,31 +245,48 @@ export async function entries(db: Db, a: Viewer, folderId: string | null, q: str
     const names = new Map(authors.map((row) => [row.id, row.username]));
     return {
         items: page.map(({ createdBy, ...item }) => ({ ...item, author: names.get(createdBy) ?? "Pessoa removida" })),
-        breadcrumbs: path.map(publicFolder), nextCursor: !exhausted && items.length === 50 ? lastProcessed?.id ?? null : null,
+        breadcrumbs: path.map(publicFolder), nextCursor,
         capabilities: { edit: a.edit, manage: a.manage },
     };
 }
 
-export async function visibleChildren(db: Db, a: Viewer, parentId: string | null, path: VenueDocumentFolder[], cursor?: string) {
+async function* readableFolders(db: Db, a: Viewer, parentId: string | null, path: VenueDocumentFolder[],
+    sort: Sort, q: string, cursor?: string) {
     requirePath(a, path);
-    const scope = { venueId: a.venueId, activeSlot: 1, parentId };
+    const scope: Prisma.VenueDocumentFolderWhereInput = { venueId: a.venueId, activeSlot: 1, parentId, ...nameSearch(q) };
     const previous = cursor ? await db.venueDocumentFolder.findFirst({ where: { ...scope, id: cursor } }) : null;
+    if (cursor && !previous) unavailable();
     if (previous) requirePath(a, [...path, previous]);
-    let after = previous;
-    const folders: ReturnType<typeof publicFolder>[] = [];
-    while (folders.length <= 50) {
-        const rows = await db.venueDocumentFolder.findMany({
-            where: { ...scope, ...(after ? { OR: [{ nameKey: { gt: after.nameKey } }, { nameKey: after.nameKey, id: { gt: after.id } }] } : {}) },
-            orderBy: [{ nameKey: "asc" }, { id: "asc" }], take: 75,
-        });
-        for (const row of rows) {
-            if (canSeePath(a, [...path, row])) folders.push(publicFolder(row));
-            if (folders.length > 50) break;
-        }
-        if (rows.length < 75 || folders.length > 50) break;
-        after = rows.at(-1)!;
+    const order = listingOrder(sort);
+    for await (const rows of listBatches((after) => db.venueDocumentFolder.findMany({
+        where: { AND: [scope, ...(after ? [order.after(after)] : [])] }, orderBy: order.orderBy, take: 75,
+    }), previous)) {
+        for (const row of rows) if (canSeePath(a, [...path, row])) yield row;
     }
-    return { folders: folders.slice(0, 50), nextCursor: folders.length > 50 ? folders[49].id : null };
+}
+
+export async function visibleChildren(db: Db, a: Viewer, parentId: string | null, path: VenueDocumentFolder[],
+    cursor?: string, sort: Sort = "name", q = "") {
+    const folders: ReturnType<typeof publicFolder>[] = [];
+    for await (const folder of readableFolders(db, a, parentId, path, sort, q, cursor)) {
+        if (folders.length === 50) return { folders, nextCursor: folders[49].id };
+        folders.push(publicFolder(folder));
+    }
+    return { folders, nextCursor: null };
+}
+
+export async function documentationSummary(db: Db, a: Viewer, folderId: string | null) {
+    const path = await folderPath(db, a.venueId, folderId);
+    requirePath(a, path);
+    let folders = 0;
+    let restrictedFolders = 0;
+    let files = 0;
+    for await (const folder of readableFolders(db, a, folderId, path, "name", "")) {
+        folders++;
+        if (folder.restricted) restrictedFolders++;
+    }
+    for await (const _item of readableItems(db, a, { venueId: a.venueId, folderKey: folderKey(folderId), activeSlot: 1 }, path, "name")) files++;
+    return { folders, files, restrictedFolders };
 }
 
 async function subtree(db: Db, a: Viewer, head: string, trashId?: string) {

@@ -15,9 +15,10 @@ const { db, s3Send } = vi.hoisted(() => ({
         proposal: { findFirst: vi.fn() },
         payment: { findFirst: vi.fn() },
         document: { findFirst: vi.fn() },
-        venueDocumentFolder: { findFirst: vi.fn() },
-        venueDocumentAsset: { create: vi.fn(), upsert: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn() },
-        venueDocumentItem: { findFirst: vi.fn(), create: vi.fn() },
+        venueDocumentFolder: { findFirst: vi.fn(), findMany: vi.fn() },
+        venueDocumentAsset: { create: vi.fn(), upsert: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
+        venueDocumentItem: { findFirst: vi.fn(), create: vi.fn(), findMany: vi.fn() },
+        user: { findMany: vi.fn() },
         venueDocumentOperation: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
     },
     s3Send: vi.fn(),
@@ -80,6 +81,58 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("Documentação do espaço", () => {
+    it("conta apenas pastas e arquivos autorizados, sem consultar o storage", async () => {
+        db.venueDocumentFolder.findMany.mockResolvedValue([
+            folder, { ...folder, id: "open", restricted: false }, { ...folder, id: "hidden", memberIds: ["another-member"] },
+        ]);
+        db.venueDocumentItem.findMany.mockResolvedValue([
+            { id: "direct", assetId: "visible", folderId: null, name: "Nota.xml" },
+            { id: "old", assetId: "missing", folderId: null },
+            { id: "contract", assetId: "unavailable", folderId: null },
+        ]);
+        db.venueDocumentAsset.findMany.mockResolvedValue([
+            { id: "visible", kind: "DIRECT_UPLOAD", objectKey: "nota.xml", mime: "application/xml" },
+            { id: "unavailable", kind: "GENERATED_CONTRACT", objectKey: "contrato.pdf" },
+        ]);
+        db.proposal.findFirst.mockResolvedValue(null);
+        const response = await request("/summary");
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ folders: 2, files: 1, restrictedFolders: 1 });
+        expect(s3Send).not.toHaveBeenCalled();
+    });
+
+    it("ordena no banco e aplica o formato antes de fechar a página", async () => {
+        const first = Array.from({ length: 75 }, (_, index) => ({
+            id: String(index), folderId: null, name: "Imagem.png", assetId: "image",
+            createdAt: new Date("2025-02-01"),
+        }));
+        const xml = { id: "xml", folderId: null, name: "Nota.XML", assetId: "legacy", createdAt: new Date("2025-01-01") };
+        db.venueDocumentItem.findMany.mockResolvedValueOnce(first).mockResolvedValueOnce([xml]);
+        db.venueDocumentAsset.findMany.mockResolvedValue([
+            { id: "image", kind: "DIRECT_UPLOAD", objectKey: "imagem.png", mime: "image/png" },
+            { id: "legacy", kind: "DIRECT_UPLOAD", objectKey: "nota.xml", mime: null },
+        ]);
+        db.user.findMany.mockResolvedValue([]);
+        const response = await request("/entries?sort=recent&format=xml");
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ items: [{ id: "xml", format: "xml" }], nextCursor: null });
+        expect(db.venueDocumentItem.findMany).toHaveBeenCalledTimes(2);
+        expect(db.venueDocumentItem.findMany.mock.calls[0][0].orderBy).toEqual([{ createdAt: "desc" }, { id: "desc" }]);
+        expect(db.venueDocumentItem.findMany.mock.calls[1][0].where.AND[1].OR[1]).toMatchObject({ id: { lt: "74" } });
+        expect(s3Send).not.toHaveBeenCalled();
+    });
+
+    it("busca subpastas do nível selecionado com ordenação na API", async () => {
+        db.venueDocumentFolder.findMany.mockResolvedValue([folder]);
+        const response = await request("/folders?q=empresa&sort=oldest");
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ folders: [{ id: folder.id }], nextCursor: null });
+        expect(db.venueDocumentFolder.findMany.mock.calls[0][0]).toMatchObject({
+            where: { AND: [{ parentId: null, venueId: venue, AND: [{ OR: [{ nameKey: { startsWith: "empresa" } }, { nameKey: { contains: " empresa" } }] }] }] },
+            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        });
+    });
+
     it("abre a biblioteca em qualquer espaço com vínculo e permissão, mesmo com allowlist antiga", async () => {
         vi.stubEnv("VENUE_DOCUMENTATION_SPACE_IDS", "other-space");
         vi.stubEnv("VENUE_DOCUMENTATION_DISABLED_ORIGINS", "DIRECT_UPLOAD,PAYMENT_RECEIPT");

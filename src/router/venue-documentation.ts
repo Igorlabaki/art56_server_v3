@@ -8,7 +8,7 @@ import prisma from "../services/prisma-client";
 import { s3Client } from "../services/upload-config-sw";
 import { fileType } from "../use-cases/tasks/rules";
 import {
-    addItem, confirmAudience, createFolder, destinationPath, entries, folderImpact, listTrash, loadItem, patchFolder,
+    addItem, confirmAudience, createFolder, destinationPath, documentationSummary, entries, folderImpact, listTrash, loadItem, patchFolder,
     patchItem, publicFolder, restore, trashFolder, trashItem, visibleChildren,
 } from "../use-cases/venue-documentation/library";
 import {
@@ -73,7 +73,11 @@ async function write<T>(a: Viewer, operation: (db: Db, authenticated: Viewer) =>
     }, { isolationLevel: "ReadCommitted", timeout: 15000 });
 }
 
-const listInput = z.object({ folderId: identifier.optional(), q: z.string().trim().max(120).default(""), cursor: identifier.optional() });
+const listOptions = z.object({
+    q: z.string().trim().max(120).default(""), cursor: identifier.optional(),
+    sort: z.enum(["name", "recent", "oldest"]).default("name"),
+});
+const listInput = listOptions.extend({ folderId: identifier.optional(), format: z.enum(["pdf", "image", "xml", "other"]).optional() });
 const sourcesInput = z.object({ sources: sourceInput.array().min(1).max(20) }).strict();
 const linkInput = sourcesInput.extend({ destination: destinationInput, keepBoth: z.boolean().optional() });
 const changeFolder = z.object({
@@ -104,7 +108,12 @@ async function visibleResult(db: Db, a: Viewer, raw: unknown) {
 
 venueDocumentationRoutes.get("/entries", route(async (req, _res, a) => {
     const input = listInput.parse(req.query);
-    return entries(prisma, a, input.folderId ?? null, input.q, input.cursor);
+    return entries(prisma, a, input.folderId ?? null, input.q, input.cursor, input.sort, input.format);
+}));
+
+venueDocumentationRoutes.get("/summary", route(async (req, _res, a) => {
+    const id = identifier.optional().parse(req.query.folderId);
+    return documentationSummary(prisma, a, id ?? null);
 }));
 
 venueDocumentationRoutes.get("/capabilities", route(async (_req, _res, a) => ({
@@ -113,9 +122,9 @@ venueDocumentationRoutes.get("/capabilities", route(async (_req, _res, a) => ({
 
 venueDocumentationRoutes.get("/folders", route(async (req, _res, a) => {
     const id = identifier.optional().parse(req.query.parentId);
-    const cursor = identifier.optional().parse(req.query.cursor);
+    const { cursor, sort, q } = listOptions.parse(req.query);
     const path = await folderPath(prisma, a.venueId, id ?? null);
-    return { ...await visibleChildren(prisma, a, id ?? null, path, cursor), breadcrumbs: path.map(publicFolder) };
+    return { ...await visibleChildren(prisma, a, id ?? null, path, cursor, sort, q), breadcrumbs: path.map(publicFolder) };
 }));
 
 venueDocumentationRoutes.get("/members", route(async (req, _res, a) => {
