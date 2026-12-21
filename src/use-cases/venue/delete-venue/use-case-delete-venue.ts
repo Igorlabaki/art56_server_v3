@@ -1,6 +1,7 @@
 import { DeleteVenueRequestParamSchema } from "../../../zod/venue/delete-venue-param-schema"
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error"
 import { VenueRepositoryInterface } from "../../../repositories/interface/venue-repository-interface"
+import { cleanupRemovedVenuesDocumentation } from "../../venue-documentation/cleanup"
 
 class DeleteVenueUseCase {
     constructor(private venueRepository: VenueRepositoryInterface) { }
@@ -16,6 +17,7 @@ class DeleteVenueUseCase {
         //
 
         const deletedVenue = await this.venueRepository.delete(param.venueId)
+        await cleanupRemovedVenuesDocumentation([param.venueId])
 
         const formatedResponse = {
             success: true,

@@ -1,4 +1,5 @@
 import { GetObjectCommand } from "@aws-sdk/client-s3";
+import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { Response } from "express";
@@ -20,16 +21,26 @@ export function venueFileKey(storedUrl: string, venueId?: string): string | null
     }
 }
 
-export function documentFilePath<T extends { id: string; imageUrl?: string | null }>(document: T): T {
+function documentationVersion(url: string | null | undefined) {
+    const key = url && venueFileKey(url);
+    return key ? createHash("sha256").update(JSON.stringify(key)).digest("hex") : undefined;
+}
+
+export function documentFilePath<T extends { id: string; imageUrl?: string | null }>(document: T) {
     return {
         ...document,
         ...("thumbnailUrl" in document ? { thumbnailUrl: null } : {}),
         imageUrl: document.imageUrl ? `/document/file/${encodeURIComponent(document.id)}` : document.imageUrl,
+        documentationVersion: documentationVersion(document.imageUrl),
     };
 }
 
-export function paymentFilePath<T extends { id: string; imageUrl?: string | null }>(payment: T): T {
-    return { ...payment, imageUrl: payment.imageUrl ? `/payment/file/${encodeURIComponent(payment.id)}` : payment.imageUrl };
+export function paymentFilePath<T extends { id: string; imageUrl?: string | null }>(payment: T) {
+    return {
+        ...payment,
+        imageUrl: payment.imageUrl ? `/payment/file/${encodeURIComponent(payment.id)}` : payment.imageUrl,
+        documentationVersion: documentationVersion(payment.imageUrl),
+    };
 }
 
 const previewTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/gif", "application/pdf"]);

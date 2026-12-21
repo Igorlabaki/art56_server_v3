@@ -1,6 +1,8 @@
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error"
 import { DeleteOrganizationSchema } from "../../../zod/organization/delete-organization-params-schema"
 import { OrganizationRepositoryInterface } from "../../../repositories/interface/organization-repository-interface"
+import prisma from "../../../services/prisma-client"
+import { cleanupRemovedVenuesDocumentation } from "../../venue-documentation/cleanup"
 
 class DeleteOrganizationUseCase {
     constructor(private organizationRepository: OrganizationRepositoryInterface) { }
@@ -15,7 +17,11 @@ class DeleteOrganizationUseCase {
         }
         //
 
+        const venues = await prisma.venue.findMany({
+            where: { organizationId: param.organizationId }, select: { id: true },
+        })
         await this.organizationRepository.delete(param)
+        await cleanupRemovedVenuesDocumentation(venues.map(({ id }) => id))
 
         const formatedResponse = {
             success: true,

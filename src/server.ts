@@ -13,6 +13,7 @@ import { clauseRoutes } from "./router/clause";
 import { contactRoutes } from "./router/contact";
 import { serviceRoutes } from "./router/service";
 import { taskRoutes } from "./router/tasks";
+import { venueDocumentationRoutes } from "./router/venue-documentation";
 import { partnerRoutes } from "./router/partners";
 import { sellerRoutes } from "./router/sellers";
 import { sellerPublicRoutes } from "./router/seller-public";
@@ -77,6 +78,7 @@ app.use('/person', personRoutes)
 app.use('/clause', clauseRoutes)
 app.use('/service', serviceRoutes)
 app.use('/venues/:venueId/tasks', taskRoutes)
+app.use('/venues/:venueId/documentation', venueDocumentationRoutes)
 app.use('/venues/:venueId/access-users', createVenueAccessRoutes())
 app.use('/venues/:venueId/partners', partnerRoutes)
 app.use('/venues/:venueKey/sellers/public', sellerPublicRoutes())

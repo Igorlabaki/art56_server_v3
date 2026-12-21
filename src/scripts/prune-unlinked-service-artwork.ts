@@ -19,11 +19,22 @@ async function main() {
     if (!apply) return;
     let failed = 0;
     for (const candidate of candidates) {
-        const claim = await prisma.serviceArtwork.updateMany({
-            where: { id: candidate.id, linkedAt: null },
-            data: { deletingAt: new Date() },
+        const claim = await prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT id FROM service_artwork WHERE id = ${candidate.id} FOR UPDATE`;
+            const assets = await tx.venueDocumentAsset.findMany({
+                where: { kind: "SERVICE_ARTWORK", sourceId: candidate.id }, select: { id: true },
+            });
+            if (assets.length && await tx.venueDocumentItem.findFirst({
+                where: { assetId: { in: assets.map(({ id }) => id) }, OR: [{ activeSlot: 1 }, { trashId: { not: null } }] },
+                select: { id: true },
+            })) return false;
+            const updated = await tx.serviceArtwork.updateMany({
+                where: { id: candidate.id, linkedAt: null },
+                data: { deletingAt: new Date() },
+            });
+            return updated.count > 0;
         });
-        if (!claim.count) continue;
+        if (!claim) continue;
         try {
             await s3Client.send(new DeleteObjectCommand({ Bucket: bucket, Key: candidate.objectKey }));
             await prisma.serviceArtwork.deleteMany({ where: { id: candidate.id, linkedAt: null } });

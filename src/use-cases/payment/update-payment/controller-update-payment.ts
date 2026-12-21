@@ -1,16 +1,15 @@
 import { Request, Response } from "express"
 import { randomUUID } from "crypto";
-import { PutObjectCommand, DeleteObjectCommand, ObjectCannedACL } from "@aws-sdk/client-s3";
+import { PutObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
 import { s3Client } from "../../../services/upload-config-sw";
 import { handleErrors } from "../../../errors/error-handler";
 import { UpdatePaymentUseCase } from "./use-case-update-payment";
 import { updatePaymentSchema } from "../../../zod/payment/update-payment-params-schema";
 import { UpdateDocumentUseCase } from "../../document/update-document/use-case-update-document";
 import { formatWallClockDateBr, parseDateOnlyWallClock } from "../../../functions/wall-clock-datetime";
-import { paymentFilePath } from "../../../services/venue-private-file";
+import { paymentFilePath, venueFileKey } from "../../../services/venue-private-file";
 import { DocumentRepositoryInterface } from "../../../repositories/interface/document-repository-interface";
 import { PaymentRepositoryInterface } from "../../../repositories/interface/payment-repository-interface";
-import { HttpConflictError } from "../../../errors/errors-type/htttp-conflict-error";
 
 class UpdatePaymentController {
     constructor(
@@ -27,21 +26,6 @@ class UpdatePaymentController {
             if (req.file) {
                 // Busca o pagamento atual para pegar a URL da imagem antiga
                 const currentPayment = await this.paymentRepository.getById(param.paymentId);
-
-                if (currentPayment?.imageUrl) {
-                    const fileKeyDelete = currentPayment.imageUrl.split("/").pop(); // Pega a chave do arquivo no S3
-
-                    const imageDeleted = await s3Client.send(
-                        new DeleteObjectCommand({
-                            Bucket: process.env.AWS_BUCKET_NAME!,
-                            Key: fileKeyDelete!,
-                        })
-                    );
-
-                    if (!imageDeleted) {
-                        throw new HttpConflictError("Erro ao deletar imagem da aws.");
-                    }
-                }
 
                 // Gerando um nome único para o arquivo
                 const fileKeyUpload = `${param.paymentDate}-${randomUUID()}-${req.file.originalname}`;
@@ -67,7 +51,9 @@ class UpdatePaymentController {
                     amount: param.amount
                 });
 
-                if (response.success && currentPayment?.imageUrl) {
+                const previousKey = currentPayment?.imageUrl ? venueFileKey(currentPayment.imageUrl) : null;
+                let documentationMirrorPending = false;
+                if (response.success) try {
                     // Busca o documento existente pelo paymentId
                     
                     const existingDocument = await this.documentRepository.getByPaymentId(response.data.id);
@@ -90,9 +76,15 @@ class UpdatePaymentController {
                             title: `Comprovante-${formatWallClockDateBr(parseDateOnlyWallClock(param.paymentDate))}`
                         });
                     }
+                    if (previousKey) {
+                        await s3Client.send(new DeleteObjectCommand({ Bucket: process.env.AWS_BUCKET_NAME, Key: previousKey }));
+                    }
+                } catch {
+                    documentationMirrorPending = true;
+                    console.error("Comprovante confirmado com sincronização ou limpeza pendente.");
                 }
 
-                return resp.json({ ...response, data: paymentFilePath(response.data) });
+                return resp.json({ ...response, data: { ...paymentFilePath(response.data), documentationMirrorPending } });
             }
 
             const paymentById = await this.updatePaymentUseCase.execute({ ...param, imageUrl: undefined });

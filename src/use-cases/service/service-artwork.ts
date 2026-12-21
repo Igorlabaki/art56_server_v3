@@ -55,7 +55,8 @@ export async function uploadServiceArtwork(req: AuthenticatedRequest, res: Respo
         await s3Client.send(new PutObjectCommand({
             Bucket: process.env.AWS_BUCKET_NAME, Key: objectKey, Body: body, ContentType: mimeType,
         }));
-        const artwork = await prisma.serviceArtwork.create({ data: { objectKey, venueId, mimeType } }).catch(async (error: unknown) => {
+        const uploadContext = typeof req.query.proposalId === "string" ? req.query.proposalId : "catalog";
+        const artwork = await prisma.serviceArtwork.create({ data: { objectKey, venueId, mimeType, uploadContext } }).catch(async (error: unknown) => {
             await s3Client.send(new DeleteObjectCommand({ Bucket: process.env.AWS_BUCKET_NAME, Key: objectKey })).catch(() => undefined);
             throw error;
         });

@@ -416,6 +416,7 @@ model ServiceArtwork {
   createdAt DateTime @default(now())
   linkedAt  DateTime?
   deletingAt DateTime?
+  uploadContext String? @db.VarChar(191)
 
   @@index([venueId])
   @@index([linkedAt, createdAt])
@@ -552,6 +553,7 @@ model TaskChange {
   createdAt DateTime @default(now())
   operation String? @db.VarChar(64)
   digest String? @db.Char(64)
+  fileId String?
   @@unique([venueId, operation])
   @@index([taskId, createdAt])
   @@map("task_change")
@@ -1864,4 +1866,78 @@ model EventServiceScaleContact {
   @@unique([scaleId, contactId])
   @@index([contactId])
   @@map("event_service_scale_contact")
+}
+
+model VenueDocumentFolder {
+  id String @id @default(uuid())
+  venueId String
+  parentId String?
+  parentKey String
+  name String @db.VarChar(120)
+  nameKey String @db.VarChar(120)
+  activeSlot Int? @default(1)
+  revision Int @default(0)
+  restricted Boolean @default(false)
+  memberIds Json
+  createdBy String
+  createdAt DateTime @default(now())
+  deletedAt DateTime?
+  trashId String?
+  @@unique([venueId, parentKey, nameKey, activeSlot], map: "documentation_folder_name")
+  @@index([venueId, parentId, activeSlot])
+  @@index([venueId, trashId])
+  @@map("venue_document_folder")
+}
+
+model VenueDocumentAsset {
+  id String @id @default(uuid())
+  venueId String
+  kind String @db.VarChar(32)
+  sourceId String
+  sourceVersion String @db.VarChar(64)
+  contextId String?
+  objectKey String? @unique
+  mime String?
+  size Int?
+  details Json?
+  createdAt DateTime @default(now())
+  @@unique([venueId, kind, sourceId, sourceVersion], map: "documentation_asset_source")
+  @@index([kind, sourceId])
+  @@map("venue_document_asset")
+}
+
+model VenueDocumentItem {
+  id String @id @default(uuid())
+  venueId String
+  folderId String?
+  folderKey String
+  assetId String
+  name String @db.VarChar(180)
+  nameKey String @db.VarChar(180)
+  activeSlot Int? @default(1)
+  revision Int @default(0)
+  createdBy String
+  createdAt DateTime @default(now())
+  deletedAt DateTime?
+  trashId String?
+  @@unique([venueId, folderKey, assetId, activeSlot], map: "documentation_item_asset")
+  @@unique([venueId, folderKey, nameKey, activeSlot], map: "documentation_item_name")
+  @@index([venueId, activeSlot, nameKey, id], map: "documentation_item_search")
+  @@index([venueId, trashId])
+  @@index([assetId, activeSlot])
+  @@map("venue_document_item")
+}
+
+model VenueDocumentOperation {
+  venueId String
+  actorId String
+  id String @db.VarChar(64)
+  fingerprint String @db.Char(64)
+  result Json?
+  objectKey String?
+  cancelledAt DateTime?
+  updatedAt DateTime @updatedAt
+  @@id([venueId, actorId, id])
+  @@index([updatedAt])
+  @@map("venue_document_operation")
 }

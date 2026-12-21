@@ -25,7 +25,7 @@ const filterSchema = z.object({
     q: accessIdentifier.optional(),
     actorId: accessIdentifier.optional(),
     publicActor: z.literal("1").optional(),
-    category: z.enum(["COMMERCIAL", "PROPOSALS", "ACCESS", "TASKS", "AGENDA", "EXPENSES", "CHANNELS"]).optional(),
+    category: z.enum(["COMMERCIAL", "PROPOSALS", "ACCESS", "TASKS", "AGENDA", "EXPENSES", "CHANNELS", "DOCUMENTATION"]).optional(),
     action: z.string().regex(/^[A-Z_]{1,80}$/).optional(),
     origin: z.enum(["PANEL", "PUBLIC_LINK", "ORGANIZATION"]).optional(),
     result: z.enum(["APPLIED", "DENIED"]).optional(),
@@ -83,6 +83,7 @@ async function auditReadScope(req: Request) {
     if (["VIEW_VENUE_CALENDAR", "VIEW_PROPOSAL_DATES", "VIEW_VENUE_EVENTS"].some((permission) => rights.has(permission))) categories.push("AGENDA");
     if (rights.has("VIEW_VENUE_EXPENSES") || rights.has("EDIT_VENUE_EXPENSES")) categories.push("EXPENSES");
     if (rights.has("EDIT_VENUE_INFO")) categories.push("CHANNELS");
+    if (rights.has("MANAGE_VENUE_DOCUMENTATION")) categories.push("DOCUMENTATION");
     if (!rights.has("VIEW_VENUE_LOGS") || !categories.length) throw insufficientVenuePermission();
     return { venueId, categories, canOpenProposal: rights.has("VIEW_PROPOSAL_INFO") };
 }
@@ -96,6 +97,8 @@ async function present(rows: VenueAuditEvent[]) {
     const names = new Map(actors.map(({ id, username }) => [id, username]));
     return rows.map(({ venueId: _venueId, ...row }) => ({
         ...row,
+        resourceId: row.category === "DOCUMENTATION" ? "" : row.resourceId,
+        origin: row.category === "DOCUMENTATION" ? "PANEL" : row.origin,
         actorLabel: row.actorId ? names.get(row.actorId) ?? "Usuário removido"
             : row.origin === "PUBLIC_LINK" ? "Cliente via link público" : "Autor não identificado",
     }));

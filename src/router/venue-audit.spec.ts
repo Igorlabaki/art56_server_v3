@@ -115,6 +115,20 @@ describe("venue audit authorization", () => {
         expect(db.venueAuditEvent.findMany.mock.calls[2][0].where).toEqual(initialWhere);
     });
 
+    it("shows documentation logs only with venue logs and documentation management", async () => {
+        db.userVenuePermission.findFirst.mockResolvedValue({ permissions: "VIEW_VENUE_LOGS,MANAGE_VENUE_DOCUMENTATION" });
+        expect((await request("/venue/space/audit-events?category=DOCUMENTATION")).status).toBe(200);
+        expect(db.venueAuditEvent.findMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({ venueId: "space", category: { in: ["DOCUMENTATION"] } }),
+        }));
+        db.venueAuditEvent.findMany.mockClear();
+        db.userVenuePermission.findFirst.mockResolvedValue({ permissions: "VIEW_VENUE_LOGS,VIEW_VENUE_PROPOSALS" });
+        expect((await request("/venue/space/audit-events?category=DOCUMENTATION")).body).toMatchObject({ items: [] });
+        expect(db.venueAuditEvent.findMany).not.toHaveBeenCalled();
+        db.userVenuePermission.findFirst.mockResolvedValue({ permissions: "MANAGE_VENUE_DOCUMENTATION" });
+        expect((await request("/venue/space/audit-events")).status).toBe(403);
+    });
+
     it("suggests people exclusively from actors appearing in authorized event categories", async () => {
         db.venueAuditEvent.groupBy.mockResolvedValue([{ actorId: "visible" }]);
         db.user.findMany.mockResolvedValue([{ id: "visible", username: "Ana" }]);

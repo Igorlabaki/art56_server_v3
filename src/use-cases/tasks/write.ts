@@ -9,6 +9,14 @@ import { detach, lockExpense } from "./links";
 import { appendVenueAudit } from "../venue-audit/store";
 
 type Tx = Prisma.TransactionClient;
+async function taskResult(db: Tx, taskId: string, fileId: string | null, money: boolean) {
+  if (!fileId) return { id: taskId };
+  const visible = await db.taskFile.findFirst({
+    where: { id: fileId, taskId, ...(!money ? { receiptExpenseId: null } : {}) },
+    select: { id: true },
+  });
+  return { id: taskId, ...(visible ? { fileId: visible.id } : {}) };
+}
 async function validateFields(
   tx: Tx,
   a: Access,
@@ -71,10 +79,10 @@ export async function write(
         const previous = await tx.taskChange.findUnique({ where: unique });
         if (previous)
           check(previous.digest === digest, "Operação já utilizada.", 409);
-        return previous?.taskId;
+        return previous && taskResult(tx, previous.taskId, previous.fileId, a.money);
       };
       const previous = await replay();
-      if (previous) return { id: previous };
+      if (previous) return previous;
       const audit = { venueId, actor, operation, digest };
       if (!taskId) {
         const data = z
@@ -104,7 +112,7 @@ export async function write(
       if (!locked.count) {
         const retry = await replay();
         check(retry, "A tarefa mudou. Feche e abra novamente para revisar os dados antes de salvar.", 409);
-        return { id: retry };
+        return retry;
       }
       const t = await tx.venueTask.findUniqueOrThrow({ where });
       check(
@@ -117,6 +125,7 @@ export async function write(
       const count = await tx.taskExpense.count({ where: links });
       const data: Prisma.VenueTaskUncheckedUpdateInput = {};
       let label = labels[c.action];
+      let fileId: string | null = null;
       switch (c.action) {
         case "edit": {
           check(c.fields, "Informe os campos.", 400);
@@ -182,7 +191,7 @@ export async function write(
                   where: { ...links, expenseId: c.expenseId },
                 })),
             );
-          await tx.taskFile.create({
+          const savedFile = await tx.taskFile.create({
             data: {
               taskId,
               name: file.originalname.slice(0, 180),
@@ -192,6 +201,7 @@ export async function write(
             },
             select: { id: true },
           });
+          fileId = savedFile.id;
           break;
         }
         case "removeFile": {
@@ -270,7 +280,7 @@ export async function write(
         }
       }
       const saved = Object.keys(data).length ? await tx.venueTask.update({ where, data }) : t;
-      await tx.taskChange.create({ data: { ...audit, taskId, label } });
+      await tx.taskChange.create({ data: { ...audit, taskId, label, fileId } });
       const changes = [
         { field: "taskStatus", before: t.status, after: saved.status },
         { field: "priority", before: t.priority, after: saved.priority },
@@ -285,7 +295,7 @@ export async function write(
           changes: [{ field: "operation", before: null, after: labels[c.action] }, ...changes],
         });
       }
-      return { id: taskId };
+      return { id: taskId, ...(fileId ? { fileId } : {}) };
     },
     { isolationLevel: "ReadCommitted", timeout: 15000 },
   ).catch(async (error: unknown) => {
@@ -294,8 +304,9 @@ export async function write(
     if ((error as {code?: string}).code === "P2002") {
       const previous = await db.taskChange.findUnique({where: unique});
       if (previous?.digest === digest) {
-        check((await access(db, venueId, actor)).edit);
-        return {id: previous.taskId};
+        const a = await access(db, venueId, actor);
+        check(a.edit);
+        return taskResult(db, previous.taskId, previous.fileId, a.money);
       }
     }
     throw error;

@@ -8,7 +8,8 @@
     "test": "vitest",
     "test:watch": "vitest --watch",
     "test:coverage": "vitest --coverage",
-    "generate-vapid": "npx ts-node src/scripts/generate-vapid-keys.ts"
+    "generate-vapid": "npx ts-node src/scripts/generate-vapid-keys.ts",
+    "reconcile-documentation": "npx ts-node src/scripts/reconcile-venue-documentation.ts"
   },
   "devDependencies": {
     "@types/node": "^22.9.0",

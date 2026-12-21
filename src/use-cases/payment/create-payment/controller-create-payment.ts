@@ -30,11 +30,18 @@ class CreatePaymentController {
                 const fileUrl = `https://${process.env.AWS_BUCKET_NAME}.s3.${process.env.AWS_REGION}.amazonaws.com/${fileKey}`;
                 // Salva no banco com a URL da imagem
                 const response = await this.createPaymentUseCase.execute({ ...req.body, imageUrl: fileUrl });
+                let documentationMirrorPending = false;
                 if(response.success){
-                    await this.createDocumentUseCase.execute({title: `Comprovante-${formatWallClockDateBr(parseDateOnlyWallClock(body.paymentDate))}` ,paymentId:response.data.id , imageUrl: fileUrl,fileType: "IMAGE", proposalId: body.proposalId});
+                    await this.createDocumentUseCase.execute({
+                        title: `Comprovante-${formatWallClockDateBr(parseDateOnlyWallClock(body.paymentDate))}`,
+                        paymentId: response.data.id, imageUrl: fileUrl, fileType: "IMAGE", proposalId: body.proposalId,
+                    }).catch(() => {
+                        documentationMirrorPending = true;
+                        console.error("Pagamento confirmado sem vínculo no espelho de documentos.");
+                    });
                 }
           
-                return resp.status(201).json({ ...response, data: paymentFilePath(response.data) });
+                return resp.status(201).json({ ...response, data: { ...paymentFilePath(response.data), documentationMirrorPending } });
             }
 
             // Esperar a execução do caso de uso
