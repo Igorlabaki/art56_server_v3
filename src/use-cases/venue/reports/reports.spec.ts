@@ -206,7 +206,7 @@ describe("relatorios agregados do espaco", () => {
         const stack = (venueRoutes as unknown as {
             stack: { match: (path: string) => boolean; route?: { path: string; methods: Record<string, boolean>; stack: { name: string }[] } }[];
         }).stack;
-        for (const name of ["occupancy", "lead-time", "service-adherence", "event-profile", "event-origin", "visits", "ads"]) {
+        for (const name of ["occupancy", "lead-time", "service-adherence", "event-profile", "event-origin", "visits", "ads", "team", "team/user-dates"]) {
             const path = `/reports/${name}`;
             const first = stack.find((layer) => layer.route?.methods.get && layer.match(path));
             expect(first?.route?.path).toBe(path);

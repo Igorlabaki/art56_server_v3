@@ -13,7 +13,7 @@ export class ReportAuthorizer {
         private permissionRepository: Pick<UserVenuePermissionRepositoryInterface, "getUserVenuePermission">,
     ) {}
 
-    async assert(userId: string | undefined, venueId: string): Promise<Venue> {
+    async assert(userId: string | undefined, venueId: string, additionalPermission?: string): Promise<Venue> {
         if (!userId) {
             throw new HttpTokenError();
         }
@@ -34,7 +34,7 @@ export class ReportAuthorizer {
             .map((item) => item.trim())
             .filter(Boolean);
 
-        if (!granted.includes(REPORT_PERMISSION)) {
+        if (!granted.includes(REPORT_PERMISSION) || (additionalPermission && !granted.includes(additionalPermission))) {
             console.error("[reports] permissao negada", { userId, venueId });
             throw new HttpForbiddenError("Voce nao tem permissao para ver os relatorios deste espaco.");
         }

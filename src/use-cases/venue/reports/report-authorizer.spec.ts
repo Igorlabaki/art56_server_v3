@@ -49,4 +49,17 @@ describe("ReportAuthorizer", () => {
         expect(venue).toMatchObject({ id: "venue-a", maxGuest: 100 });
         expect(calls).toEqual([{ organizationId: "org-1", venueId: "venue-a" }]);
     });
+
+    it.each(["VIEW_VENUE_ANALYSIS", "VIEW_PROPOSAL_INFO"])(
+        "recusa o relatório de equipe quando o vínculo tem somente %s",
+        async (permission) => {
+            await expect(authorizerFor(permission).authorizer.assert("user-1", "venue-a", "VIEW_PROPOSAL_INFO"))
+                .rejects.toBeInstanceOf(HttpForbiddenError);
+        },
+    );
+
+    it("libera o relatório de equipe com as duas permissões no espaço", async () => {
+        const { authorizer } = authorizerFor("VIEW_VENUE_ANALYSIS,VIEW_PROPOSAL_INFO");
+        await expect(authorizer.assert("user-1", "venue-a", "VIEW_PROPOSAL_INFO")).resolves.toMatchObject({ id: "venue-a" });
+    });
 });
