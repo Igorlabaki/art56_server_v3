@@ -2,11 +2,12 @@ import { z } from "zod";
 import { accessActor, accessHandler, accessIdentifier } from "../../router/venue-access";
 import prisma from "../../services/prisma-client";
 import { insufficientVenuePermission, venueAccessNotFound, venueMembership, venuePermissions } from "../venue-access/policy";
-import { readEventPendencies, readEventPendencySettings } from "./read";
+import { readEventPendencies, readEventPendencySettings, serializeEventPendencySettings } from "./read";
 
 const settingsInput = z.object({
     leadDays: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
     warnGuests: z.boolean(), warnWorkers: z.boolean(), warnSchedule: z.boolean(),
+    warnContract: z.boolean().optional(), warnPayment: z.boolean().optional(),
 }).strict();
 const monthInput = z.string().regex(/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/);
 
@@ -19,7 +20,7 @@ export const putEventPendencySettings = accessHandler(async (req, res) => {
     const venueId = accessIdentifier.parse(req.params.venueId);
     const data = { ...prefs, leadDays: BigInt(leadDays) };
     const saved = await prisma.venueEventPendenciesSettings.upsert({ where: { venueId }, create: { venueId, ...data }, update: data });
-    res.json({ data: { leadDays: Number(saved.leadDays), warnGuests: saved.warnGuests, warnWorkers: saved.warnWorkers, warnSchedule: saved.warnSchedule } });
+    res.json({ data: serializeEventPendencySettings(saved) });
 });
 
 export const getVenueEventPendencies = accessHandler(async (req, res) => {

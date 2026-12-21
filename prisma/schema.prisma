@@ -746,6 +746,8 @@ model VenueEventPendenciesSettings {
   warnGuests   Boolean @default(true)
   warnWorkers  Boolean @default(true)
   warnSchedule Boolean @default(true)
+  warnContract Boolean @default(false)
+  warnPayment  Boolean @default(false)
   venue        Venue   @relation(fields: [venueId], references: [id], onDelete: Cascade)
 
   @@map("venue_event_pendencies_settings")
@@ -1105,6 +1107,7 @@ model Document {
   updatedAt    DateTime     @updatedAt
   thumbnailUrl String?
   fileType     DocumentType
+  isSignedContract Boolean  @default(false)
   proposalId   String
   paymentId    String?
   proposal     Proposal     @relation(fields: [proposalId], references: [id], onDelete: Cascade)

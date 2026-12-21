@@ -8,6 +8,7 @@ import { documentFilePath, venueFileKey } from "../../../services/venue-private-
 import { s3Client } from "../../../services/upload-config-sw";
 import { randomUUID } from "crypto";
 import { DocumentRepositoryInterface } from "../../../repositories/interface/document-repository-interface";
+import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
 
 class UpdateDocumentController {
     constructor(private updateDocumentUseCase: UpdateDocumentUseCase, private documentRepository: DocumentRepositoryInterface) { }
@@ -16,11 +17,14 @@ class UpdateDocumentController {
             const param = updateDocumentSchema.parse(req.body);
             const document = await this.documentRepository.getById(param.documentId);
             
-            if (!document) {
+            if (!document || (param.proposalId !== undefined && param.proposalId !== document.proposalId)) {
                 throw new HttpResourceNotFoundError("Documento não encontrado");
             }
+            if (param.isSignedContract && document.paymentId) {
+                throw new HttpBadRequestError("Comprovantes de pagamento não podem ser marcados como contrato assinado.");
+            }
 
-            let fileUrl = document.imageUrl;
+            let fileUrl: string | undefined;
 
             if (req.file) {
                 const fileKeyUpload = `${Date.now()}-${randomUUID()}-${req.file.originalname}`;
@@ -41,7 +45,9 @@ class UpdateDocumentController {
                 documentId,
                 data:{
                     imageUrl: fileUrl,
-                    title: title
+                    title,
+                    fileType: req.file ? (req.file.mimetype === "application/pdf" ? "PDF" : "IMAGE") : undefined,
+                    isSignedContract: param.isSignedContract ?? (req.file ? false : undefined),
                 }
             });
             const oldKey = req.file && !document.paymentId ? venueFileKey(document.imageUrl) : null;

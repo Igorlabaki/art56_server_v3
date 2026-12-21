@@ -34,16 +34,24 @@ describe("contrato HTTP de pendências", () => {
         const { result, response } = reply();
         const params = { venueId: "venue" };
         await getEventPendencySettings(request({ params }), response, vi.fn());
-        expect(result.json).toHaveBeenLastCalledWith({ data: { leadDays: 7, warnGuests: true, warnWorkers: true, warnSchedule: true } });
+        expect(result.json).toHaveBeenLastCalledWith({ data: {
+            leadDays: 7, warnGuests: true, warnWorkers: true, warnSchedule: true, warnContract: false, warnPayment: false,
+        } });
         const body = { leadDays: 0, warnGuests: true, warnWorkers: false, warnSchedule: false };
         const data = { ...body, leadDays: BigInt(0) };
-        db.venueEventPendenciesSettings.upsert.mockResolvedValue({ venueId: "venue", ...data });
+        db.venueEventPendenciesSettings.upsert.mockResolvedValue({ venueId: "venue", ...data, warnContract: true, warnPayment: false });
         await putEventPendencySettings(request({ params, body }), response, vi.fn());
         expect(db.venueEventPendenciesSettings.upsert).toHaveBeenCalledWith({ where: params, create: { ...params, ...data }, update: data });
-        expect(result.json).toHaveBeenLastCalledWith({ data: body });
+        expect(result.json).toHaveBeenLastCalledWith({ data: { ...body, warnContract: true, warnPayment: false } });
+        await putEventPendencySettings(request({ params, body: { ...body, warnContract: false, warnPayment: true } }), response, vi.fn());
+        expect(db.venueEventPendenciesSettings.upsert).toHaveBeenLastCalledWith(expect.objectContaining({
+            update: { ...data, warnContract: false, warnPayment: true },
+        }));
         await putEventPendencySettings(request({ params, body: { ...body, leadDays: -1 } }), response, vi.fn());
         expect(result.status).toHaveBeenLastCalledWith(400);
-        expect(db.venueEventPendenciesSettings.upsert).toHaveBeenCalledTimes(1);
+        await putEventPendencySettings(request({ params, body: { ...body, warnPayment: "false" } }), response, vi.fn());
+        expect(result.status).toHaveBeenLastCalledWith(400);
+        expect(db.venueEventPendenciesSettings.upsert).toHaveBeenCalledTimes(2);
     });
 
     it("rejeita quem não tem acesso à Agenda e não aceita data de outra proposta ou espaço", async () => {

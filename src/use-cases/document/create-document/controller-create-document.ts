@@ -10,6 +10,7 @@ import { DocumentRepositoryInterface } from "../../../repositories/interface/doc
 import { fromBuffer } from "pdf2pic";
 import { handleErrors } from "../../../errors/error-handler";
 import { documentFilePath } from "../../../services/venue-private-file";
+import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
 
 class CreateDocumentController {
     constructor(
@@ -43,7 +44,11 @@ class CreateDocumentController {
 
     async handle(req: Request, resp: Response) {
         try {
-            const body = req.body
+            const { title, proposalId, paymentId, isSignedContract } = createDocumentSchema.parse(req.body);
+
+            if (paymentId !== undefined) {
+                throw new HttpBadRequestError("Cadastre comprovantes na tela de pagamentos.");
+            }
 
             if (!req.file) {
                 throw new HttpResourceNotFoundError("Documento");
@@ -76,7 +81,9 @@ class CreateDocumentController {
 
             // Criar documento no banco de dados
             const response = await this.createDocumentUseCase.execute({
-                ...body,
+                title,
+                proposalId,
+                isSignedContract,
                 imageUrl: fileUrl, // URL do arquivo original
                 fileType,
                 thumbnailUrl, // URL da miniatura

@@ -24,6 +24,65 @@ describe("janela civil das pendências", () => {
 });
 
 describe("cálculo e leitura das pendências", () => {
+    it("distingue pagamento ausente, saldo, quitação e proposta sem valor a receber", () => {
+        const settings = { ...defaultEventPendencySettings, warnContract: true, warnPayment: true };
+        const facts = { expected: null, guests: 1, workers: 1, hasSchedule: true, services: [], hasSignedContract: false };
+        const payment = (totalCents: number, paidCents: number) => ({ ...facts, payment: { totalCents, paidCents } });
+
+        expect(evaluateEventPendencies(settings, payment(100_000, 0))).toEqual([
+            { kind: "SIGNED_CONTRACT_MISSING" }, { kind: "PAYMENT_MISSING" },
+        ]);
+        expect(evaluateEventPendencies({ ...settings, warnContract: false }, payment(100_000, 25_000))).toEqual([
+            { kind: "PAYMENT_BALANCE_DUE", remainingCents: 75_000 },
+        ]);
+        for (const values of [payment(0, 0), payment(100_000, 100_000), payment(100_000, 110_000)]) {
+            expect(evaluateEventPendencies(settings, { ...values, hasSignedContract: true })).toEqual([]);
+        }
+    });
+
+    it("lê contratos e lançamentos em lote para datas autorizadas e reflete alterações", async () => {
+        const proposal = { id: "proposal", guestNumber: 30, totalAmount: 1000 };
+        const dates = [{ id: "first", startDate: start, endDate: end, proposal }, { id: "second", startDate: end, endDate: end, proposal }];
+        const db = {
+            venueEventPendenciesSettings: { findUnique: vi.fn().mockResolvedValue({
+                venueId: "venue", leadDays: 7n, warnGuests: false, warnWorkers: false, warnSchedule: false, warnContract: true, warnPayment: true,
+            }) },
+            dateEvent: { findMany: vi.fn().mockResolvedValue(dates) },
+            document: { groupBy: vi.fn().mockResolvedValue([]) },
+            payment: { findMany: vi.fn().mockResolvedValue([{ proposalId: "proposal", amount: 100.11 }, { proposalId: "proposal", amount: 149.89 }]) },
+        };
+        const prisma = db as unknown as PrismaClient;
+        const access = new Set(["EDIT_PROPOSAL_DOCUMENTS", "VIEW_PROPOSAL_PAYMENTS"]);
+        const agenda = await readEventPendencies(prisma, "venue", access, { month: "2026-04" }, today);
+        expect(agenda.dates).toHaveLength(2);
+        expect(agenda.dates[0].items).toEqual([{ kind: "SIGNED_CONTRACT_MISSING" }, { kind: "PAYMENT_BALANCE_DUE", remainingCents: 75_000 }]);
+        expect(agenda.dates[1].items).toEqual(agenda.dates[0].items);
+        expect(db.document.groupBy).toHaveBeenCalledTimes(1);
+        expect(db.document.groupBy).toHaveBeenCalledWith({
+            by: ["proposalId"], where: { proposalId: { in: ["proposal"] }, paymentId: null, isSignedContract: true },
+        });
+        expect(db.payment.findMany).toHaveBeenCalledTimes(1);
+        expect(db.payment.findMany).toHaveBeenCalledWith({
+            where: { venueId: "venue", proposalId: { in: ["proposal"] } }, select: { proposalId: true, amount: true },
+        });
+
+        db.dateEvent.findMany.mockResolvedValue([dates[1]]);
+        const details = await readEventPendencies(prisma, "venue", access, { proposalId: "proposal", dateEventId: "second" }, today);
+        expect(details.dates).toEqual([agenda.dates[1]]);
+
+        db.document.groupBy.mockResolvedValue([{ proposalId: "proposal" }]);
+        db.payment.findMany.mockResolvedValue([{ proposalId: "proposal", amount: 1000 }]);
+        const resolved = await readEventPendencies(prisma, "venue", access, { month: "2026-04" }, today);
+        expect(resolved.dates).toEqual([]);
+
+        db.document.groupBy.mockClear();
+        db.payment.findMany.mockClear();
+        const limited = await readEventPendencies(prisma, "venue", new Set(), { month: "2026-04" }, today);
+        expect(limited.dates).toEqual([]);
+        expect(db.document.groupBy).not.toHaveBeenCalled();
+        expect(db.payment.findMany).not.toHaveBeenCalled();
+    });
+
     it("gera uma única pendência de convidados, mede o que falta e retira aos 40", () => {
         const facts = { expected: 40, guests: 30, workers: 1, hasSchedule: true, services: [] };
         expect(evaluateEventPendencies(defaultEventPendencySettings, facts)).toEqual([

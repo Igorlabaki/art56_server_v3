@@ -70,6 +70,7 @@ export class PrismaDocumentRepository implements DocumentRepositoryInterface {
     return await this.prisma.document.update({
       where: {
         id: documentId,
+        ...(data.isSignedContract && { paymentId: null }),
       },
       data: {
         ...data,

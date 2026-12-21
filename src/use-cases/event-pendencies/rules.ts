@@ -1,11 +1,14 @@
 import { civilDayNumber, localDateParts, shiftCivilDay, zonedMidnight } from "../../functions/local-date";
 import { wallClockDateIsoFromDate } from "../../functions/wall-clock-datetime";
 
-export const defaultEventPendencySettings = { leadDays: 7, warnGuests: true, warnWorkers: true, warnSchedule: true };
+export const defaultEventPendencySettings = {
+    leadDays: 7, warnGuests: true, warnWorkers: true, warnSchedule: true, warnContract: false, warnPayment: false,
+};
 export type EventPendencySettings = typeof defaultEventPendencySettings;
 
 export type EventPendency =
-    | { kind: "GUEST_LIST_EMPTY" | "WORKERS_MISSING" | "SCHEDULE_MISSING" }
+    | { kind: "GUEST_LIST_EMPTY" | "WORKERS_MISSING" | "SCHEDULE_MISSING" | "SIGNED_CONTRACT_MISSING" | "PAYMENT_MISSING" }
+    | { kind: "PAYMENT_BALANCE_DUE"; remainingCents: number }
     | { kind: "GUEST_LIST_INCOMPLETE"; registered: number; expected: number; missing: number }
     | { kind: "SERVICE_TEAM_MISSING"; serviceId: string; name: string };
 
@@ -40,7 +43,11 @@ export function eventPendencyMonthRange(month: string) {
 
 export function evaluateEventPendencies(
     settings: EventPendencySettings,
-    facts: { guests: number; expected: number | null; workers: number; hasSchedule: boolean; services: { serviceId: string; name: string }[] },
+    facts: {
+        guests: number; expected: number | null; workers: number; hasSchedule: boolean;
+        services: { serviceId: string; name: string }[];
+        hasSignedContract?: boolean; payment?: { totalCents: number; paidCents: number };
+    },
 ): EventPendency[] {
     const items: EventPendency[] = [];
     if (settings.warnGuests) {
@@ -52,5 +59,12 @@ export function evaluateEventPendencies(
     if (settings.warnWorkers && facts.workers === 0) items.push({ kind: "WORKERS_MISSING" });
     if (settings.warnSchedule && !facts.hasSchedule) items.push({ kind: "SCHEDULE_MISSING" });
     for (const service of facts.services) items.push({ kind: "SERVICE_TEAM_MISSING", ...service });
+    if (settings.warnContract && facts.hasSignedContract === false) items.push({ kind: "SIGNED_CONTRACT_MISSING" });
+    const payment = facts.payment;
+    if (settings.warnPayment && payment && payment.totalCents > 0 && payment.paidCents < payment.totalCents) {
+        items.push(payment.paidCents > 0
+            ? { kind: "PAYMENT_BALANCE_DUE", remainingCents: payment.totalCents - payment.paidCents }
+            : { kind: "PAYMENT_MISSING" });
+    }
     return items;
 }
