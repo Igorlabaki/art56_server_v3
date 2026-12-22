@@ -56,6 +56,7 @@ export interface PreparationStore {
     dates(proposalId: string): Promise<PreparationDateInput[]>;
     scales(proposalId: string): Promise<StoredScale[]>;
     saveScale(scale: StoredScale): Promise<void>;
+    updateScales(changes: { before: StoredScale; after: StoredScale }[]): Promise<boolean>;
     contacts(venueId: string, ids: string[]): Promise<PreparationContactRow[]>;
 }
 
@@ -152,16 +153,12 @@ export async function reconcilePreparation(store: PreparationStore, proposalId: 
     for (const scale of existing) {
         if (!scale.activeKey || scale.endedAt) continue;
         if (!applicable.has(scale.activeKey)) {
-            scale.activeKey = null;
-            scale.endedAt = now;
-            await store.saveScale(scale);
+            await store.updateScales([{ before: scale, after: { ...scale, activeKey: null, endedAt: now, version: scale.version + 1 } }]);
             continue;
         }
-        if (await hidesSomeone(store, proposal.venueId, scale.contactIds)) {
-            scale.confirmedAt = null;
-            scale.confirmedByUserId = null;
-            scale.version += 1;
-            await store.saveScale(scale);
+        if (scale.confirmedAt && await hidesSomeone(store, proposal.venueId, scale.contactIds)) {
+            const after = { ...scale, confirmedAt: null, confirmedByUserId: null, version: scale.version + 1 };
+            await store.updateScales([{ before: scale, after }]);
         }
     }
     if (!proposal.approved) return;
@@ -169,9 +166,8 @@ export async function reconcilePreparation(store: PreparationStore, proposalId: 
     for (const key of applicable) {
         if (openKeys.has(key)) continue;
         const [, serviceId, dateEventId] = key.split(":");
-        const cycle = existing
-            .filter((scale) => scale.serviceId === serviceId && scale.dateEventId === dateEventId)
-            .reduce((max, scale) => Math.max(max, scale.cycle), 0) + 1;
+        const previous = existing.filter((scale) => scale.serviceId === serviceId && scale.dateEventId === dateEventId);
+        const cycle = previous.reduce((max, scale) => Math.max(max, scale.cycle), 0) + 1;
         const created: StoredScale = {
             id: ids(),
             venueId: proposal.venueId,
@@ -179,7 +175,7 @@ export async function reconcilePreparation(store: PreparationStore, proposalId: 
             serviceId,
             dateEventId,
             cycle,
-            version: 0,
+            version: previous.reduce((max, scale) => Math.max(max, scale.version), -1) + 1,
             activeKey: key,
             confirmedAt: null,
             confirmedByUserId: null,
@@ -259,65 +255,89 @@ async function guarded(store: PreparationStore, proposalId: string, work: () => 
 
 export async function savePreparationDate(
     store: PreparationStore,
-    input: { proposalId: string; serviceId: string; dateEventId: string; contactIds: string[] },
+    input: { proposalId: string; serviceId: string; dateEventId: string; contactIds: string[]; version?: number },
     now: Date,
     ids: () => string,
 ) {
-    return guarded(store, input.proposalId, async () => {
-        const proposal = await proposalOf(store, input.proposalId);
-        if (!proposal.approved) throw new HttpBadRequestError("Orçamento não aprovado não grava escala.");
-        await assignable(store, proposal.venueId, input.contactIds);
-        await reconcilePreparation(store, input.proposalId, now, ids);
-        const scale = (await store.scales(input.proposalId)).find((item) => item.activeKey === scaleActiveKey(input.proposalId, input.serviceId, input.dateEventId));
-        if (!scale) throw new HttpBadRequestError("Não há data operacional para este serviço.");
-        if (!sameSet(scale.contactIds, input.contactIds)) {
-            scale.confirmedAt = null;
-            scale.confirmedByUserId = null;
-        }
-        scale.contactIds = [...input.contactIds];
-        scale.version += 1;
-        await store.saveScale(scale);
-        return preparationView(store, input.proposalId);
-    });
+    const proposal = await proposalOf(store, input.proposalId);
+    if (!proposal.approved) throw new HttpBadRequestError("Orçamento não aprovado não grava escala.");
+    await assignable(store, proposal.venueId, input.contactIds);
+    await reconcilePreparation(store, input.proposalId, now, ids);
+    const scale = (await store.scales(input.proposalId)).find((item) => item.activeKey === scaleActiveKey(input.proposalId, input.serviceId, input.dateEventId));
+    if (!scale) throw new HttpBadRequestError("Não há data operacional para este serviço.");
+    if (input.version !== undefined && scale.version !== input.version) throw scaleConflict([scale]);
+    const unchanged = sameSet(scale.contactIds, input.contactIds);
+    const after = {
+        ...scale,
+        confirmedAt: unchanged ? scale.confirmedAt : null,
+        confirmedByUserId: unchanged ? scale.confirmedByUserId : null,
+        contactIds: input.contactIds,
+        version: scale.version + 1,
+    };
+    if (!await store.updateScales([{ before: scale, after }])) {
+        throw await currentScaleConflict(store, input.proposalId, [scale]);
+    }
+    return preparationView(store, input.proposalId);
 }
 
 export async function confirmPreparationDates(
     store: PreparationStore,
-    input: { proposalId: string; serviceId: string; dateEventIds: string[]; contactIds: string[]; versions: Record<string, number>; userId: string },
+    input: { proposalId: string; serviceId: string; dateEventIds: string[]; contactIds: string[]; versions: Record<string, number>; userId: string; saveSelection?: boolean },
     now: Date,
     ids: () => string,
 ) {
-    return guarded(store, input.proposalId, async () => {
-        const proposal = await proposalOf(store, input.proposalId);
-        if (!proposal.approved) throw new HttpBadRequestError("Orçamento não aprovado não grava escala.");
-        if (!input.contactIds.length) throw new HttpBadRequestError("Confirme com ao menos uma pessoa.");
-        if (!input.dateEventIds.length) throw new HttpBadRequestError("Escolha ao menos uma data.");
-        await assignable(store, proposal.venueId, input.contactIds);
-        await reconcilePreparation(store, input.proposalId, now, ids);
-        const open = await store.scales(input.proposalId);
-        const scales = input.dateEventIds.map((dateEventId) => {
-            const scale = open.find((item) => item.activeKey === scaleActiveKey(input.proposalId, input.serviceId, dateEventId));
-            if (!scale) throw new HttpBadRequestError("Não há data operacional para este serviço.");
-            return scale;
-        });
-        const current = scales.map((scale) => ({ dateEventId: scale.dateEventId, contactIds: [...scale.contactIds], version: scale.version }));
-        const stale = scales.some((scale) => scale.version !== input.versions[scale.dateEventId] || !sameSet(scale.contactIds, input.contactIds));
-        if (stale) {
-            console.error("[event-service-preparation] confirmacao obsoleta", {
-                proposalId: input.proposalId,
-                serviceId: input.serviceId,
-                dateEventIds: input.dateEventIds,
-            });
-            throw new PreparationConflictError(current);
-        }
-        for (const scale of scales) {
-            if (scale.confirmedAt) continue;
-            scale.confirmedAt = now;
-            scale.confirmedByUserId = input.userId;
-            await store.saveScale(scale);
-        }
-        return preparationView(store, input.proposalId);
+    const proposal = await proposalOf(store, input.proposalId);
+    if (!proposal.approved) throw new HttpBadRequestError("Orçamento não aprovado não grava escala.");
+    if (!input.contactIds.length) throw new HttpBadRequestError("Confirme com ao menos uma pessoa.");
+    if (!input.dateEventIds.length) throw new HttpBadRequestError("Escolha ao menos uma data.");
+    await assignable(store, proposal.venueId, input.contactIds);
+    await reconcilePreparation(store, input.proposalId, now, ids);
+    const open = await store.scales(input.proposalId);
+    const scales = [...new Set(input.dateEventIds)].map((dateEventId) => {
+        const scale = open.find((item) => item.activeKey === scaleActiveKey(input.proposalId, input.serviceId, dateEventId));
+        if (!scale) throw new HttpBadRequestError("Não há data operacional para este serviço.");
+        return scale;
     });
+    const stale = scales.some((scale) => scale.version !== input.versions[scale.dateEventId]
+        || (!input.saveSelection && !sameSet(scale.contactIds, input.contactIds)));
+    if (stale) {
+        console.error("[event-service-preparation] confirmacao obsoleta", {
+            proposalId: input.proposalId,
+            serviceId: input.serviceId,
+            dateEventIds: input.dateEventIds,
+        });
+        throw scaleConflict(scales);
+    }
+    const needsConfirmation = scales.some((scale) => !scale.confirmedAt || !sameSet(scale.contactIds, input.contactIds));
+    if (needsConfirmation) {
+        const changes = (input.saveSelection ? scales : scales.filter((scale) => !scale.confirmedAt)).map((scale) => {
+            const unchanged = sameSet(scale.contactIds, input.contactIds);
+            const keepConfirmation = unchanged && scale.confirmedAt;
+            return {
+                before: scale,
+                after: {
+                    ...scale,
+                    version: scale.version + (input.saveSelection ? 1 : 0),
+                    contactIds: unchanged ? scale.contactIds : input.contactIds,
+                    confirmedAt: keepConfirmation ? scale.confirmedAt : now,
+                    confirmedByUserId: keepConfirmation ? scale.confirmedByUserId : input.userId,
+                },
+            };
+        });
+        if (!await store.updateScales(changes)) {
+            throw await currentScaleConflict(store, input.proposalId, scales);
+        }
+    }
+    return preparationView(store, input.proposalId);
+}
+
+function scaleConflict(scales: StoredScale[]) {
+    return new PreparationConflictError(scales.map(({ dateEventId, contactIds, version }) => ({ dateEventId, contactIds, version })));
+}
+
+async function currentScaleConflict(store: PreparationStore, proposalId: string, previous: StoredScale[]) {
+    const keys = new Set(previous.map((scale) => scale.activeKey));
+    return scaleConflict((await store.scales(proposalId)).filter((scale) => scale.activeKey && keys.has(scale.activeKey)));
 }
 
 export async function readPreparation(store: PreparationStore, proposalId: string, now: Date, ids: () => string) {

@@ -51,6 +51,14 @@ class MemoryStore implements PreparationStore {
         if (index < 0) this.scaleList.push(copy);
         else this.scaleList[index] = copy;
     }
+    async updateScales(changes: { before: StoredScale; after: StoredScale }[]) {
+        const outOfDate = changes.some(({ before }) => !this.scaleList.some((scale) =>
+            scale.id === before.id && scale.version === before.version && scale.activeKey === before.activeKey
+            && scale.confirmedAt === before.confirmedAt));
+        if (outOfDate) return false;
+        for (const { after } of changes) await this.saveScale(after);
+        return true;
+    }
     async contacts(venueId: string, ids: string[]) {
         return this.contactList.filter((contact) => contact.venueId === venueId && ids.includes(contact.id));
     }
@@ -85,6 +93,38 @@ function serviceOf(view: { services: { serviceId: string; dates: { dateEventId: 
 }
 
 describe("salvar, confirmar e reabrir", () => {
+    it("grava e confirma a composição escolhida de duas datas com uma chamada HTTP", async () => {
+        const { store, ids } = world();
+        const response = responseDouble();
+        await postServicePreparationConfirm({
+            params: { proposalId: "proposal-1", serviceId: "srv-a" },
+            user: { id: "user-1" },
+            body: { contactIds: ["ana"], dateEventIds: ["sexta", "sabado"], versions: { sexta: 0, sabado: 0 }, saveSelection: true },
+        } as never, response as never, { store, ids, now: () => now, authorizer: authorizer({ "venue-1": "EDIT_VENUE_PROPOSALS" }) });
+        expect(response.statusCode).toBe(200);
+        expect(store.scaleList).toHaveLength(2);
+        for (const scale of store.scaleList) {
+            expect(scale).toMatchObject({ contactIds: ["ana"], confirmedByUserId: "user-1", confirmedAt: now, version: 1 });
+        }
+    });
+
+    it("recusa confirmar o grupo e salvar rascunho quando uma versão já mudou", async () => {
+        const { store, ids } = world();
+        await readPreparation(store, "proposal-1", now, ids);
+        await savePreparationDate(store, {
+            proposalId: "proposal-1", serviceId: "srv-a", dateEventId: "sabado", contactIds: ["bia"], version: 0,
+        }, now, ids);
+        const before = await store.scales();
+        await expect(confirmPreparationDates(store, {
+            proposalId: "proposal-1", serviceId: "srv-a", dateEventIds: ["sexta", "sabado"], contactIds: ["ana"],
+            versions: { sexta: 0, sabado: 0 }, userId: "user-1", saveSelection: true,
+        }, now, ids)).rejects.toBeInstanceOf(PreparationConflictError);
+        await expect(savePreparationDate(store, {
+            proposalId: "proposal-1", serviceId: "srv-a", dateEventId: "sabado", contactIds: ["ana"], version: 0,
+        }, now, ids)).rejects.toMatchObject({ current: [{ dateEventId: "sabado", contactIds: ["bia"], version: 1 }] });
+        expect(await store.scales()).toEqual(before);
+    });
+
     it("salvar duas pessoas devolve as duas e a data segue pendente", async () => {
         const { store, ids } = world();
         const view = await savePreparationDate(store, { proposalId: "proposal-1", serviceId: "srv-a", dateEventId: "sexta", contactIds: ["ana", "bia"] }, now, ids);

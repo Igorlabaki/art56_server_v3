@@ -1,6 +1,6 @@
 import { randomUUID } from "crypto";
 import { z } from "zod";
-import { PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
 import { handleErrors } from "../../../errors/error-handler";
 import { PrismaUserVenuePermissionRepository } from "../../../repositories/in-prisma/user-venue-permission-in-prisma-repository";
 import { PrismaVenueRepository } from "../../../repositories/in-prisma/venue-in-prisma-repository";
@@ -17,12 +17,15 @@ import {
     savePreparationDate,
 } from "./prepare-event-services";
 
-const saveBody = z.object({ contactIds: z.array(z.string().min(1)) });
+const saveBody = z.object({ contactIds: z.array(z.string().min(1)), version: z.number().int().nonnegative().optional() });
 const confirmBody = z.object({
     dateEventIds: z.array(z.string().min(1)).min(1),
     contactIds: z.array(z.string().min(1)),
     versions: z.record(z.coerce.number().int().nonnegative()),
+    saveSelection: z.boolean().optional(),
 });
+
+class ScaleChangedDuringWrite extends Error {}
 
 export function prismaPreparationStore(prisma: PrismaClient): PreparationStore {
     return {
@@ -72,38 +75,53 @@ export function prismaPreparationStore(prisma: PrismaClient): PreparationStore {
             }));
         },
         async saveScale(scale: StoredScale) {
-            const contacts = scale.contactIds.map((contactId, position) => ({ contactId, position }));
-            await prisma.$transaction(async (tx) => {
-                await tx.eventServiceScale.upsert({
-                    where: { id: scale.id },
-                    create: {
-                        id: scale.id,
-                        venueId: scale.venueId,
-                        proposalId: scale.proposalId,
-                        serviceId: scale.serviceId,
-                        dateEventId: scale.dateEventId,
-                        cycle: scale.cycle,
-                        version: scale.version,
-                        activeKey: scale.activeKey,
-                        confirmedAt: scale.confirmedAt,
-                        confirmedByUserId: scale.confirmedByUserId,
-                        endedAt: scale.endedAt,
-                    },
-                    update: {
-                        version: scale.version,
-                        activeKey: scale.activeKey,
-                        confirmedAt: scale.confirmedAt,
-                        confirmedByUserId: scale.confirmedByUserId,
-                        endedAt: scale.endedAt,
+            const { contactIds, ...data } = scale;
+            try {
+                await prisma.eventServiceScale.create({
+                    data: {
+                        ...data,
+                        contacts: { create: contactIds.map((contactId, position) => ({ contactId, position })) },
                     },
                 });
-                await tx.eventServiceScaleContact.deleteMany({ where: { scaleId: scale.id } });
-                if (contacts.length) {
-                    await tx.eventServiceScaleContact.createMany({
-                        data: contacts.map((contact) => ({ scaleId: scale.id, ...contact })),
-                    });
+            } catch (error) {
+                if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002" || !scale.activeKey
+                    || !await prisma.eventServiceScale.findUnique({ where: { activeKey: scale.activeKey }, select: { id: true } })) {
+                    throw error;
                 }
-            });
+            }
+        },
+        async updateScales(changes) {
+            try {
+                await prisma.$transaction(async (tx) => {
+                    const ordered = [...changes].sort((a, b) => a.before.id.localeCompare(b.before.id));
+                    for (const { before, after } of ordered) {
+                        const updated = await tx.eventServiceScale.updateMany({
+                            where: { id: before.id, activeKey: before.activeKey, version: before.version, confirmedAt: before.confirmedAt },
+                            data: {
+                                version: after.version,
+                                activeKey: after.activeKey,
+                                confirmedAt: after.confirmedAt,
+                                confirmedByUserId: after.confirmedByUserId,
+                                endedAt: after.endedAt,
+                            },
+                        });
+                        if (updated.count !== 1) throw new ScaleChangedDuringWrite();
+                        if (before.contactIds.length === after.contactIds.length
+                            && before.contactIds.every((id, index) => id === after.contactIds[index])) continue;
+                        await tx.eventServiceScaleContact.deleteMany({ where: { scaleId: before.id } });
+                        if (after.contactIds.length) {
+                            await tx.eventServiceScaleContact.createMany({
+                                data: after.contactIds.map((contactId, position) => ({ scaleId: before.id, contactId, position })),
+                            });
+                        }
+                    }
+                });
+                return true;
+            } catch (error) {
+                if (error instanceof ScaleChangedDuringWrite
+                    || (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034")) return false;
+                throw error;
+            }
         },
         async contacts(venueId, ids) {
             if (!ids.length) return [];
@@ -173,6 +191,7 @@ export async function putServicePreparation(req: AuthenticatedRequest, res: { st
             serviceId: req.params.serviceId,
             dateEventId: req.params.dateEventId,
             contactIds: body.contactIds,
+            version: body.version,
         }, runtime.now(), runtime.ids);
         res.status(200).json({ data });
     } catch (error) {
@@ -190,6 +209,7 @@ export async function postServicePreparationConfirm(req: AuthenticatedRequest, r
             dateEventIds: body.dateEventIds,
             contactIds: body.contactIds,
             versions: body.versions,
+            saveSelection: body.saveSelection,
             userId: req.user.id,
         }, runtime.now(), runtime.ids);
         res.status(200).json({ data });
