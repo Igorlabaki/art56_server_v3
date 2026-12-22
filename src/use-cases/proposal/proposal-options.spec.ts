@@ -4,7 +4,8 @@ import { HttpForbiddenError } from "../../errors/errors-type/http-forbidden-erro
 import { PAST_EVENT_DAY_MESSAGE } from "../../functions/wall-clock-datetime";
 
 const db = vi.hoisted(() => ({
-    proposal: { findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), update: vi.fn() },
+    proposal: { findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
+    proposalReview: { findUnique: vi.fn() },
     proposalOptionSet: { updateMany: vi.fn(), findUnique: vi.fn(), create: vi.fn() },
     proposalOptionAcceptance: { create: vi.fn(), findUnique: vi.fn() },
     document: { findFirst: vi.fn() },

@@ -49,6 +49,7 @@ import { integrationsGoogleCalendarRoutes } from "./router/integrations-google-c
 import { integrationsInstagramRoutes } from "./router/integrations-instagram";
 
 import { adminRoutes } from "./router/admin";
+import { eventReviewRoutes } from "./router/event-reviews";
 
 const app = express();
 
@@ -64,6 +65,7 @@ app.use(express.json());
 app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ limit: "50mb", extended: true }))
 
+app.use(eventReviewRoutes);
 app.use('/admin', adminRoutes)
 app.use('/auth', authRoutes)
 app.use('/user', userRoutes)

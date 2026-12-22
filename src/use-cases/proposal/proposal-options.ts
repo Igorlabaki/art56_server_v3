@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { reconcilePendingReview } from "../event-reviews/workflow";
 import { Prisma, Proposal } from "@prisma/client";
 import { lockProposalAuditSnapshot, proposalAuditRequested, recordProposalAudit, writeProposalAudit } from "../venue-audit/proposal-audit";
 import { venueAuditEnabled } from "../venue-audit/store";
@@ -219,11 +220,15 @@ export async function updateProposalGeneralDetails(id: string, userId: string | 
                     histories: { create: { userId, action: "Categoria de locação do rascunho alterada." } },
                 },
             });
+            await reconcilePendingReview(tx, id, "RECIPIENT_CHANGED");
         });
     }
-    await prisma.proposal.update({
-        where: { id },
-        data: { ...generalDetails, ...(proposal.type === "EVENT" && eventCategory !== undefined ? { eventCategory } : {}) },
+    await prisma.$transaction(async (tx) => {
+        await tx.proposal.update({
+            where: { id },
+            data: { ...generalDetails, ...(proposal.type === "EVENT" && eventCategory !== undefined ? { eventCategory } : {}) },
+        });
+        await reconcilePendingReview(tx, id, "RECIPIENT_CHANGED");
     });
 }
 

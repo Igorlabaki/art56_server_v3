@@ -183,6 +183,7 @@ model VenueAuditEvent {
 }
 
 model Proposal {
+  review               ProposalReview?
   id                  String               @id @default(uuid())
   publicCode          String?              @unique @db.Char(8)
   completeCompanyName String?
@@ -652,6 +653,9 @@ model GoogleCalendarIntegration {
 }
 
 model Venue {
+  reviewSettings     VenueReviewSettings?
+  reviewVersions     ReviewTemplateVersion[]
+  reviewAudit        EventReviewAudit[]
   tasks VenueTask[]
   id                     String                @id @default(uuid())
   name                   String                @unique
@@ -751,6 +755,121 @@ model VenueEventPendenciesSettings {
   venue        Venue   @relation(fields: [venueId], references: [id], onDelete: Cascade)
 
   @@map("venue_event_pendencies_settings")
+}
+
+model VenueReviewSettings {
+  venueId          String   @id
+  venue            Venue    @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  enabled          Boolean  @default(false)
+  revision         Int      @default(1)
+  currentVersionId String?
+  updatedBy        String
+  updatedAt        DateTime @updatedAt
+
+  @@map("venue_review_settings")
+}
+
+model ReviewTemplateVersion {
+  id        String         @id @default(uuid())
+  venueId   String
+  venue     Venue          @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  questions Json
+  createdAt DateTime       @default(now())
+  invites   ReviewInvite[]
+
+  @@index([venueId, createdAt])
+  @@map("review_template_version")
+}
+
+model ProposalReview {
+  proposalId        String         @id
+  proposal          Proposal       @relation(fields: [proposalId], references: [id], onDelete: Cascade)
+  venueId           String
+  activeInviteId    String?
+  validSubmissionId String?
+  invites           ReviewInvite[]
+  audit             EventReviewAudit[]
+
+  @@index([venueId, validSubmissionId])
+  @@map("proposal_review")
+}
+
+model ReviewInvite {
+  id               String                @id @default(uuid())
+  proposalId       String
+  review           ProposalReview        @relation(fields: [proposalId], references: [proposalId], onDelete: Cascade)
+  versionId        String
+  version          ReviewTemplateVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  tokenDigest      String                @unique @db.Char(64)
+  tokenCiphertext  String?               @db.Text
+  status           ReviewInviteStatus    @default(PREPARED)
+  periodRevision   String
+  recipientRevision String
+  recipientName    String
+  spaceName        String
+  eventLabel       String
+  startDay         String                @db.Char(10)
+  endDay           String                @db.Char(10)
+  preparedAt       DateTime              @default(now())
+  preparedBy       String
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  revokedReason    String?
+  submission       ReviewSubmission?
+
+  @@index([proposalId, preparedAt, id])
+  @@index([versionId])
+  @@map("review_invite")
+}
+
+enum ReviewInviteStatus {
+  PREPARED
+  REVOKED
+  ANSWERED
+}
+
+model ReviewSubmission {
+  id                 String         @id @default(uuid())
+  inviteId           String         @unique
+  invite             ReviewInvite   @relation(fields: [inviteId], references: [id], onDelete: Cascade)
+  submittedAt        DateTime       @default(now())
+  invalidatedAt      DateTime?
+  invalidatedBy      String?
+  invalidationReason String?        @db.Text
+  answers            ReviewAnswer[]
+
+  @@index([submittedAt, id])
+  @@map("review_submission")
+}
+
+model ReviewAnswer {
+  submissionId       String
+  submission         ReviewSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  questionRevisionId String
+  ratingValue        Int?
+  binaryValue        Boolean?
+  textValue          String?          @db.Text
+
+  @@id([submissionId, questionRevisionId])
+  @@index([questionRevisionId, submissionId])
+  @@map("review_answer")
+}
+
+model EventReviewAudit {
+  id         String          @id @default(uuid())
+  venueId    String
+  venue      Venue           @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  proposalId String?
+  review     ProposalReview? @relation(fields: [proposalId], references: [proposalId], onDelete: Cascade)
+  actorId    String?
+  action     String
+  resourceId String?
+  detail     String?
+  createdAt  DateTime        @default(now())
+
+  @@index([venueId, createdAt])
+  @@index([proposalId])
+  @@map("event_review_audit")
 }
 
 model VenueLink {

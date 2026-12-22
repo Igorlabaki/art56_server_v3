@@ -10,6 +10,7 @@ import { UpdateDateEventDbSchema } from "../../zod/dataEvent/update-date-event-d
 import { auditRequestActorId } from "../../use-cases/venue-audit/proposal-audit";
 import { appendVenueAudit } from "../../use-cases/venue-audit/store";
 import { readPersonalAgendaScales } from "./read-personal-agenda-scales";
+import { reconcilePendingReview } from "../../use-cases/event-reviews/workflow";
 
 async function recordDateEvent(db: Prisma.TransactionClient, before: DateEvent | null, after: DateEvent | null) {
   const actorId = auditRequestActorId();
@@ -51,6 +52,7 @@ export class PrismaDateEventRepository implements DateEventRepositoryInterface {
       select: { id: true },
     });
     await db.proposal.update({ where: { id: proposalId }, data: { approved: Boolean(other) } });
+    await reconcilePendingReview(db, proposalId, "PERIOD_CHANGED");
     await reconcileAgendaObligation(db, { venueId, proposalId, rescheduled });
   }
 

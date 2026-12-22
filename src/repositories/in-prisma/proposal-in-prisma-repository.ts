@@ -1,4 +1,5 @@
 import { Prisma, PrismaClient, Proposal } from "@prisma/client"
+import { reconcilePendingReview } from "../../use-cases/event-reviews/workflow";
 import { AdsReportProposalRow, EventOriginReportRow, EventProfileReportRow, LeadTimeReportRow, ListProposalDbQuery, ProposalListDailyBucket, ProposalListRow, ProposalReferralRead, ProposalWindowQuery, ReportProposalWhere, ServiceAdherenceReportRow, VisitStudyComparisonQuery, VisitStudyComparisonRow, VisitStudyLinkedQuery, VisitStudyLinkedRow } from "../interface/proposal-repository-interface";
 import { UpdateProposalInDbParam } from "../../zod/proposal/update-proposal-in-db-params-schema";
 import { CreateProposalInDbParams, ImageChoiceUpdate, MonthlyRevenueAnalysisParams, MonthProposalDataCount, ProposalAttributionInput, ProposalPresentationRecord, ProposalRepositoryInterface, ProposalWithRelations, TrafegoCountResponse, TrafficSourceTypes, UpdateProposalServices, VenueImagesForChoice, VenueImagesForReorder } from "../interface/proposal-repository-interface"
@@ -222,21 +223,23 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
     return this.withCommissionGuard(reference.proposalId, {
       ...rest,
       servicesChanged: serviceIds !== undefined || serviceLines !== undefined,
-    }, run)
+    }, run, "whatsapp" in rest || "completeClientName" in rest)
   }
 
   private withCommissionGuard(
     proposalId: string,
     patch: Parameters<typeof protectClosedCommission>[2],
     write: (db: Prisma.TransactionClient | PrismaClient) => Promise<Proposal | null>,
+    reviewRecipientChanged = false,
   ): Promise<Proposal | null> {
     const protect = partnerWritesEnabled();
     const audit = proposalAuditRequested();
-    if (!protect && !audit) return write(this.prisma);
+    if (!protect && !audit && !reviewRecipientChanged) return write(this.prisma);
     return this.prisma.$transaction(async (tx) => {
       if (protect) await protectClosedCommission(tx, proposalId, patch);
       const before = audit ? await lockProposalAuditSnapshot(tx, proposalId) : null;
       const saved = await write(tx);
+      if (saved && reviewRecipientChanged) await reconcilePendingReview(tx, proposalId, "RECIPIENT_CHANGED");
       if (before) await recordProposalAudit(tx, "PROPOSAL_UPDATED", saved, before);
       return saved;
     });
@@ -664,7 +667,8 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
     const id = await this.proposalIdFromKey(proposalId);
     if (!id) return null;
     const { cep, cpf, city, completeClientName, completeCompanyName, neighborhood, state, street, streetNumber, rg, cnpj, adressComplement, email } = data
-    return await this.prisma.proposal.update({
+    return this.prisma.$transaction(async (tx) => {
+      const saved = await tx.proposal.update({
       where: {
         id
       },
@@ -683,7 +687,10 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
         adressComplement,
         rg: rg ?? null,
       } as Prisma.ProposalUpdateInput,
-    })
+      });
+      await reconcilePendingReview(tx, id, "RECIPIENT_CHANGED");
+      return saved;
+    });
   }
 
   async list(query: ListProposalDbQuery): Promise<{ items: ProposalListRow[]; total: number }> {
