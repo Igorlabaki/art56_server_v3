@@ -2,18 +2,24 @@ import { UpdatePersonRequestParams } from "../../../zod/person/update-person-par
 import { HttpConflictError } from "../../../errors/errors-type/htttp-conflict-error"
 import { PersonRepositoryInterface } from "../../../repositories/interface/person-repository-interface"
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error"
+import { ProposalRepositoryInterface } from "../../../repositories/interface/proposal-repository-interface"
+import { assertChildBelongsToProposal, resolveProposalForAccess } from "../../../functions/public-proposal-access"
 
 class UpdatePersonUseCase {
-    constructor(private personRepository: PersonRepositoryInterface) { }
+    constructor(
+        private personRepository: PersonRepositoryInterface,
+        private proposalRepository: ProposalRepositoryInterface,
+    ) { }
 
     async execute(param: UpdatePersonRequestParams) {
-        // Validate if person exists
+        const proposal = await resolveProposalForAccess(this.proposalRepository, param.proposalId, "PUT /person/update");
         const person = await this.personRepository.getById(param.personId)
 
         if (!person) {
             throw new HttpResourceNotFoundError("Persono")
         }
-        //
+
+        assertChildBelongsToProposal(person.proposalId, proposal.id, "PUT /person/update");
 
         const updatedPerson = await this.personRepository.update(param)
 

@@ -87,6 +87,7 @@ export class PrismaPersonRepository implements PersonRepositoryInterface {
   }
 
   async list({ proposalId, name,type }: ListPersonRequestQuerySchema): Promise<Person[]> {
+    if (!proposalId) return [];
     const id = await this.proposalIdFromKey(proposalId);
     if (!id) return [];
     return await this.prisma.person.findMany({

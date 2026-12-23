@@ -2,10 +2,10 @@ import { HttpStandartError } from "../../../errors/errors-type/htttp-standart-er
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
 import { peopleWithinGuestCap } from "../../../functions/people-within-guest-cap";
 import { CreatePersonRequestParams } from "../../../zod/person/create-person-params-schema";
-import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error";
 import { PersonRepositoryInterface } from "../../../repositories/interface/person-repository-interface";
 import { ProposalRepositoryInterface } from "../../../repositories/interface/proposal-repository-interface";
 import { SendAttendeceConfirmationEmailCase } from "../../email/send-attendence-confirmation-to-email/use-case-send-attendence-confirmation-to-email";
+import { resolveProposalForAccess } from "../../../functions/public-proposal-access";
 
 class CreatePersonUseCase {
   constructor(
@@ -15,11 +15,7 @@ class CreatePersonUseCase {
 
   async execute(params: CreatePersonRequestParams) {
 
-    const proposal = await this.proposalRepository.getById(params.proposalId);
-
-    if(!proposal){
-      throw new HttpResourceNotFoundError("Orcamento")
-    }
+    const proposal = await resolveProposalForAccess(this.proposalRepository, params.proposalId, "POST /person/create");
 
     const savedGuestCount = proposal.personList.filter((item) => item.type === "GUEST").length;
     const toCreate = peopleWithinGuestCap({
@@ -32,7 +28,7 @@ class CreatePersonUseCase {
       throw new HttpStandartError("Nao ha mais vaga na lista de convidados")
     }
 
-    const newPerson = await this.personRepository.create(params);
+    const newPerson = await this.personRepository.create({ ...params, proposalId: proposal.id });
 
     if(!newPerson){
       throw new HttpBadRequestError("Convidado")

@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const updatePersonSchema = z.object({
     personId: z.string(),
+    proposalId: z.string().optional(),
     data: z.object({
         rg: z.string().optional(),
         name: z.string().optional(),

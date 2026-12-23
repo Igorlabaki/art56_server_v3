@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const updateScheduleSchema = z.object({
     scheduleId: z.string(),
+    proposalId: z.string().optional(),
     data: z.object({
         name: z.string(),
         endHour: z.string(),

@@ -21,11 +21,31 @@ export async function readSellerTab(
                 ...activeSellerPartnership,
                 OR: [{ sellerAccountId: null }, { sellerAccount: { is: { suspendedAt: null } } }],
             },
-            select: { sellerActivatedAt: true, venue: { select: { name: true } } },
+            select: {
+                sellerActivatedAt: true,
+                venue: {
+                    select: {
+                        name: true,
+                        logoUrl: true,
+                        slogan: true,
+                        proposalPrimaryColor: true,
+                        proposalSecondaryColor: true,
+                        proposalTextColor: true,
+                    },
+                },
+            },
         });
         if (!seller) return null;
         const window = sellerReportWindow(query, seller.sellerActivatedAt);
-        const common = { ...window, venueName: seller.venue.name };
+        const common = {
+            ...window,
+            venueName: seller.venue.name,
+            logoUrl: seller.venue.logoUrl,
+            slogan: seller.venue.slogan,
+            proposalPrimaryColor: seller.venue.proposalPrimaryColor,
+            proposalSecondaryColor: seller.venue.proposalSecondaryColor,
+            proposalTextColor: seller.venue.proposalTextColor,
+        };
         if (!window.period.start || !seller.sellerActivatedAt) return { ...common, tab: query.tab, data: null };
         const { start, end } = window.period;
         const since = seller.sellerActivatedAt;

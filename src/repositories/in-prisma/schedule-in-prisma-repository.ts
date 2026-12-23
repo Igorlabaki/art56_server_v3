@@ -62,6 +62,7 @@ export class PrismaScheduleRepository implements ScheduleRepositoryInterface {
   }
 
   async list({ proposalId, name }: ListScheduleRequestQuerySchema): Promise<Schedule[]> {
+    if (!proposalId) return [];
     const id = await this.proposalIdFromKey(proposalId);
     if (!id) return [];
     return await this.prisma.schedule.findMany({

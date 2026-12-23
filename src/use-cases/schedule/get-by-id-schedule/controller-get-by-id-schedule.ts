@@ -2,13 +2,17 @@ import { Request, Response } from "express";
 import { handleErrors } from "../../../errors/error-handler";
 import { GetByIdScheduleUseCase } from "./use-case-get-by-id-schedule";
 import { getbyidScheduleRequestParamSchema } from "../../../zod/schedule/get-by-id-schedule-param-schema";
+import { readProposalKeyFromRequest } from "../../../functions/read-proposal-key";
 
 
 class GetByIdScheduleController {
     constructor(private getbyidScheduleUseCase: GetByIdScheduleUseCase) { }
     async handle(req: Request, resp: Response) {
         try {
-            const param = getbyidScheduleRequestParamSchema.parse(req.params);
+            const param = getbyidScheduleRequestParamSchema.parse({
+                ...req.params,
+                proposalId: readProposalKeyFromRequest(req),
+            });
             const scheduleById = await this.getbyidScheduleUseCase.execute(param);
             
             return resp.json(scheduleById)

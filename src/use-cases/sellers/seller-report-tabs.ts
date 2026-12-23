@@ -38,7 +38,16 @@ export const sellerReportQuerySchema = z.object({
 
 export class InvalidSellerReportCursor extends Error {}
 
-export type SellerTabReport = ReturnType<typeof sellerReportWindow> & { venueName: string } & (
+export type SellerVenueBrand = {
+    venueName: string;
+    logoUrl: string | null;
+    slogan: string | null;
+    proposalPrimaryColor: string | null;
+    proposalSecondaryColor: string | null;
+    proposalTextColor: string | null;
+};
+
+export type SellerTabReport = ReturnType<typeof sellerReportWindow> & SellerVenueBrand & (
     | { tab: SellerReportTab; data: null }
     | { tab: "orcamentos"; data: ReturnType<typeof aggregateSellerBudgets> }
     | { tab: "eventos"; data: ReturnType<typeof aggregateSellerEvents> }

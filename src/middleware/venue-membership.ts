@@ -1,6 +1,7 @@
 import type { Request } from "express";
 import { accessActor, accessHandler, accessIdentifier } from "../router/venue-access";
 import prisma from "../services/prisma-client";
+import { proposalPublicLookup } from "../functions/proposal-public-key";
 import { insufficientVenuePermission, venueAccessNotFound, venueMembership, venuePermissions } from "../use-cases/venue-access/policy";
 
 type Scope = (request: Request) => unknown;
@@ -42,6 +43,11 @@ export function requireResourceScope(
 }
 
 export async function proposalVenue(proposalId: string) {
-    const proposal = await prisma.proposal.findUnique({ where: { id: proposalId }, select: { venueId: true } });
+    const lookup = proposalPublicLookup(proposalId);
+    if (!lookup) return null;
+    const proposal = await prisma.proposal.findUnique({
+        where: lookup.kind === "id" ? { id: lookup.id } : { publicCode: lookup.code },
+        select: { venueId: true },
+    });
     return proposal?.venueId;
 }

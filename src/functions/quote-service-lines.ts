@@ -125,7 +125,9 @@ export function quoteServiceLines(input: {
         const amount = addOns?.length
             ? (Math.round(baseAmount * 100) + addOns.reduce((total, item) => total + item.unitPriceCents * item.quantity, 0)) / 100
             : baseAmount;
-        const composition = input.copyComposition ? publicServiceComposition(service.menu, service.gallery) : {};
+        const composition: Partial<ReturnType<typeof publicServiceComposition>> = input.copyComposition
+            ? publicServiceComposition(service.menu, service.gallery)
+            : {};
         return {
             serviceId: service.id,
             pricingType: service.pricingType,

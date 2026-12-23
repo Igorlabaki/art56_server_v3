@@ -2,13 +2,17 @@ import { Request, Response } from "express";
 import { handleErrors } from "../../../errors/error-handler";
 import { GetByIdPersonUseCase } from "./use-case-get-by-id-person";
 import { getbyidPersonRequestParamSchema } from "../../../zod/person/get-by-id-person-param-schema";
+import { readProposalKeyFromRequest } from "../../../functions/read-proposal-key";
 
 
 class GetByIdPersonController {
     constructor(private getbyidPersonUseCase: GetByIdPersonUseCase) { }
     async handle(req: Request, resp: Response) {
         try {
-            const param = getbyidPersonRequestParamSchema.parse(req.params);
+            const param = getbyidPersonRequestParamSchema.parse({
+                ...req.params,
+                proposalId: readProposalKeyFromRequest(req),
+            });
             const personById = await this.getbyidPersonUseCase.execute(param);
             
             return resp.json(personById)

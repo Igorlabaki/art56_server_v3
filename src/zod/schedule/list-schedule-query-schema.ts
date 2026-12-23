@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const listScheduleRequestQuerySchema = z.object({
-    proposalId: z.string(),
+    proposalId: z.string().optional(),
     name: z.string().optional(),
 })
 

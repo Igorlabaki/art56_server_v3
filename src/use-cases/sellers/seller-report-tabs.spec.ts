@@ -189,7 +189,13 @@ describe("GET /seller-auth/reports", () => {
             query = received;
             if (received.cursor) throw new InvalidSellerReportCursor();
             return {
-                venueName: "Casa", activeSince: "2026-08-17", status: "ok", tab: "comissoes",
+                venueName: "Casa",
+                logoUrl: "https://cdn.example/casa.png",
+                slogan: "Festas com vista",
+                proposalPrimaryColor: "#0f766e",
+                proposalSecondaryColor: "#f59e0b",
+                proposalTextColor: "#ffffff",
+                activeSince: "2026-08-17", status: "ok", tab: "comissoes",
                 period: { year: "2026", month: 8, start: "2026-08-17", end: "2026-09-01" },
                 data: aggregateSellerCommissions([{
                     id: "ciclo", reference: "ref-interna", eventLabel: "Café", publicRef: "pub", category: null,
@@ -207,7 +213,23 @@ describe("GET /seller-auth/reports", () => {
         expect(response.headers.get("cache-control")).toContain("no-store");
         expect(scope).toEqual({ partnershipId: "seller-1", venueId: "venue-1" });
         expect(query).toMatchObject({ status: "DUE", category: "NONE", q: "café" });
-        const body = await response.json() as { data: { statement: { items: Array<{ publicRef: string; reference: string }> } } };
+        const body = await response.json() as {
+            venueName: string;
+            logoUrl: string | null;
+            slogan: string | null;
+            proposalPrimaryColor: string | null;
+            proposalSecondaryColor: string | null;
+            proposalTextColor: string | null;
+            data: { statement: { items: Array<{ publicRef: string; reference: string }> } };
+        };
+        expect(body).toMatchObject({
+            venueName: "Casa",
+            logoUrl: "https://cdn.example/casa.png",
+            slogan: "Festas com vista",
+            proposalPrimaryColor: "#0f766e",
+            proposalSecondaryColor: "#f59e0b",
+            proposalTextColor: "#ffffff",
+        });
         expect(body.data.statement.items.map((item) => [item.reference, item.publicRef])).toEqual([["ref-interna", "pub"]]);
         expect(JSON.stringify(body)).not.toContain("Cliente privado");
         const cursor = await fetch(`${url}?year=2026&month=08&tab=comissoes&cursor=${"ab".repeat(32)}`, {
@@ -216,5 +238,34 @@ describe("GET /seller-auth/reports", () => {
         expect(cursor.status).toBe(400);
         const invalid = await fetch(`${url}?year=2026&tab=orcamentos&status=DUE`, { headers: { "x-seller-session": "token" } });
         expect(invalid.status).toBe(400);
+    });
+
+    it("devolve so a marca da casa da sessao", async () => {
+        const url = await listen(async (requested) => ({
+            venueName: requested.venueId === "venue-1" ? "Casa A" : "Casa B",
+            logoUrl: requested.venueId === "venue-1" ? "https://cdn.example/a.png" : "https://cdn.example/b.png",
+            slogan: requested.venueId === "venue-1" ? "Marca A" : "Marca B",
+            proposalPrimaryColor: requested.venueId === "venue-1" ? "#0f766e" : "#9f1239",
+            proposalSecondaryColor: null,
+            proposalTextColor: null,
+            activeSince: "2026-08-17",
+            status: "ok" as const,
+            tab: "orcamentos" as const,
+            period: { year: "2026", month: 8, start: "2026-08-17", end: "2026-09-01" },
+            data: { indicated: 1, approved: 1, conversionRate: 1, categories: [], series: [] },
+        }));
+        const response = await fetch(`${url}?year=2026&month=08&tab=orcamentos`, {
+            headers: { "x-seller-session": "token" },
+        });
+        expect(response.status).toBe(200);
+        const body = await response.json() as { venueName: string; logoUrl: string; slogan: string; proposalPrimaryColor: string };
+        expect(body).toMatchObject({
+            venueName: "Casa A",
+            logoUrl: "https://cdn.example/a.png",
+            slogan: "Marca A",
+            proposalPrimaryColor: "#0f766e",
+        });
+        expect(JSON.stringify(body)).not.toContain("Casa B");
+        expect(JSON.stringify(body)).not.toContain("cdn.example/b.png");
     });
 });

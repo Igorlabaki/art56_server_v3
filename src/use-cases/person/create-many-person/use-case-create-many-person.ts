@@ -2,10 +2,10 @@ import { HttpStandartError } from "../../../errors/errors-type/htttp-standart-er
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
 import { peopleWithinGuestCap } from "../../../functions/people-within-guest-cap";
 import { CreateManyPersonSchema } from "../../../zod/person/create-many-person-params-schema";
-import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error";
 import { PersonRepositoryInterface } from "../../../repositories/interface/person-repository-interface";
 import { ProposalRepositoryInterface } from "../../../repositories/interface/proposal-repository-interface";
 import { SendAttendeceConfirmationEmailCase } from "../../email/send-attendence-confirmation-to-email/use-case-send-attendence-confirmation-to-email";
+import { assertChildBelongsToProposal, resolveProposalForAccess } from "../../../functions/public-proposal-access";
 
 class CreateManyPersonUseCase {
   constructor(
@@ -15,15 +15,16 @@ class CreateManyPersonUseCase {
 
   async execute(params: CreateManyPersonSchema) {
 
-    const proposal = await this.proposalRepository.getById(params[0].proposalId);
+    const proposal = await resolveProposalForAccess(this.proposalRepository, params[0]?.proposalId, "POST /person/createMany");
 
-    if(!proposal){
-      throw new HttpResourceNotFoundError("Orcamento")
+    for (const person of params) {
+      const itemProposal = await resolveProposalForAccess(this.proposalRepository, person.proposalId, "POST /person/createMany");
+      assertChildBelongsToProposal(itemProposal.id, proposal.id, "POST /person/createMany");
     }
 
     const savedGuestCount = proposal.personList.filter((item) => item.type === "GUEST").length;
     const toCreate = peopleWithinGuestCap({
-      people: params,
+      people: params.map((person) => ({ ...person, proposalId: proposal.id })),
       savedGuestCount,
       guestNumber: proposal.guestNumber,
     });

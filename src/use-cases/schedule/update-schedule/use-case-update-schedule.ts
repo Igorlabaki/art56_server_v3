@@ -5,6 +5,7 @@ import { UpdateScheduleRequestParams } from "../../../zod/schedule/update-schedu
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error";
 import { ScheduleRepositoryInterface } from "../../../repositories/interface/schedule-repository-interface";
 import { ProposalRepositoryInterface } from "../../../repositories/interface/proposal-repository-interface";
+import { assertChildBelongsToProposal, resolveProposalForAccess } from "../../../functions/public-proposal-access";
 
 class UpdateScheduleUseCase {
     constructor(
@@ -13,23 +14,16 @@ class UpdateScheduleUseCase {
     ) { }
 
     async execute(param: UpdateScheduleRequestParams) {
-        const { scheduleId, data } = param
+        const { scheduleId, proposalId, data } = param
         const { endHour, startHour, ...rest } = data
-        // Validate if schedule exists
+        const proposal = await resolveProposalForAccess(this.proposalRepository, proposalId, "PUT /schedule/update");
         const schedule = await this.scheduleRepository.getById(scheduleId)
 
         if (!schedule) {
             throw new HttpResourceNotFoundError("Programacao")
         }
-        //
 
-        // Validate if schedule exists
-        const proposal = await this.proposalRepository.getById(schedule.proposalId)
-
-        if (!proposal) {
-            throw new HttpResourceNotFoundError("Orcamento")
-        }
-        //
+        assertChildBelongsToProposal(schedule.proposalId, proposal.id, "PUT /schedule/update");
 
         const { startDate, endDate } = transformDate({ date: wallClockDateIsoFromDate(proposal.startDate), endHour: endHour, startHour: startHour })
 

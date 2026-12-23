@@ -1,6 +1,7 @@
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error";
 import { ProposalRepositoryInterface } from "../../../repositories/interface/proposal-repository-interface";
 import { UpdatePersonalInfoProposalSchema } from "../../../zod/proposal/update-personal-info-proposal-params-schema";
+import { logPublicProposalAccessDenied, readPublicProposalKey } from "../../../functions/public-proposal-access";
 
 class UpdateProposalPersonalInfoUseCase {
     constructor(
@@ -8,16 +9,23 @@ class UpdateProposalPersonalInfoUseCase {
     ) { }
 
     async execute(param: UpdatePersonalInfoProposalSchema) {
+        const proposalKey = readPublicProposalKey(param.proposalId);
+        if (!proposalKey) {
+            logPublicProposalAccessDenied("PUT /proposal/updatePersonalInfo", "invalid-key");
+            throw new HttpResourceNotFoundError("Orcamento");
+        }
 
-        // Validate if proposal exists
-        const proposal = await this.proposalRepository.getById(param.proposalId)
+        const proposal = await this.proposalRepository.getById(proposalKey);
 
         if (!proposal) {
-            throw new HttpResourceNotFoundError("Orcamento")
+            logPublicProposalAccessDenied("PUT /proposal/updatePersonalInfo", "not-found");
+            throw new HttpResourceNotFoundError("Orcamento");
         }
-        //
 
-        const updatedProposal = await this.proposalRepository.updatePersonalInfo(param);
+        const updatedProposal = await this.proposalRepository.updatePersonalInfo({
+            ...param,
+            proposalId: proposal.id,
+        });
 
         if (!updatedProposal) {
             throw Error("Erro na conexao com o banco de dados")

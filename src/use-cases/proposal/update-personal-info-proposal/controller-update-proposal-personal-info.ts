@@ -6,18 +6,12 @@ import { updatePersonalInfoProposalSchema } from "../../../zod/proposal/update-p
 class UpdateProposalPersonalInfoController {
     constructor(private updateProposalUseCase: UpdateProposalPersonalInfoUseCase) { }
     async handle(req: Request, resp: Response) {
-        try {  
-            console.log(req.body, "req.body")
+        try {
             const param = updatePersonalInfoProposalSchema.parse(req.body);
-            
             const proposalPersonalInfo = await this.updateProposalUseCase.execute(param);
-            
-            return resp.json(proposalPersonalInfo)
+            return resp.json(proposalPersonalInfo);
         } catch (error) {
-            // Chamar o handleErrors para formatar o erro
             const errorResponse = handleErrors(error);
-            console.log(errorResponse, "errorResponse")
-            // Retornar a resposta formatada
             return resp.status(errorResponse.statusCode).json(errorResponse.body);
         }
     }

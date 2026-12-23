@@ -23,7 +23,15 @@ class GetProposalByIdController {
                 data: {
                     ...proposalById.data,
                     histories: [], payments: [], personList: [],
-                    proposalServices: proposalById.data.proposalServices.map(({ service, menu, gallery, ...line }) => {
+                    proposalServices: (proposalById.data.proposalServices ?? []).map((entry) => {
+                        const { service, menu, gallery, ...line } = entry as typeof entry & {
+                            service?: { menu?: unknown; gallery?: unknown };
+                            menu?: unknown;
+                            gallery?: unknown;
+                        };
+                        if (!service) {
+                            return { ...line, ...publicServiceComposition(menu, gallery) };
+                        }
                         const { menu: _catalogMenu, gallery: _catalogGallery, ...display } = service;
                         return { ...line, ...publicServiceComposition(menu, gallery), service: display };
                     }),
