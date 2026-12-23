@@ -17,7 +17,7 @@ import { venueAuditRoutes } from "./venue-audit";
 const secret = "local-test-only";
 const member = { permissions: "VIEW_VENUE_LOGS,VIEW_VENUE_PROPOSALS" };
 
-async function request(path: string) {
+async function request(path: string, authenticated = true) {
     const app = express();
     app.use("/venue/:venueId/audit-events", venueAuditRoutes);
     const server = app.listen(0, "127.0.0.1");
@@ -25,7 +25,10 @@ async function request(path: string) {
     try {
         const { port } = server.address() as AddressInfo;
         const response = await fetch(`http://127.0.0.1:${port}${path}`, {
-            headers: { Authorization: `Bearer ${sign({ id: "actor" }, secret)}`, Connection: "close" },
+            headers: {
+                ...(authenticated ? { Authorization: `Bearer ${sign({ id: "actor" }, secret)}` } : {}),
+                Connection: "close",
+            },
         });
         return { status: response.status, body: await response.json() };
     } finally {
@@ -36,7 +39,6 @@ async function request(path: string) {
 beforeEach(() => {
     vi.resetAllMocks();
     vi.stubEnv("JWT_SECRET_KEY", secret);
-    vi.stubEnv("VENUE_AUDIT_SPACE_IDS", "space,other");
     db.venue.findUnique.mockResolvedValue({ id: "space", organizationId: "org" });
     db.userVenuePermission.findFirst.mockResolvedValue(member);
     db.venueAuditEvent.findMany.mockResolvedValue([]);
@@ -46,6 +48,19 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("venue audit authorization", () => {
+    it("lists authorized events without an allowlist and ignores a leftover environment list", async () => {
+        vi.stubEnv("VENUE_AUDIT_SPACE_IDS", "unrelated");
+        const response = await request("/venue/space/audit-events");
+        expect(response.status).toBe(200);
+        expect(response.body).toMatchObject({ enabled: true, items: [] });
+        expect(db.venueAuditEvent.findMany).toHaveBeenCalled();
+    });
+
+    it("rejects a request without a session", async () => {
+        expect((await request("/venue/space/audit-events", false)).status).toBe(401);
+        expect(db.venueAuditEvent.findMany).not.toHaveBeenCalled();
+    });
+
     it("requires a current venue membership before querying historical data", async () => {
         db.userVenuePermission.findFirst.mockResolvedValue(null);
         expect((await request("/venue/other/audit-events")).status).toBe(403);

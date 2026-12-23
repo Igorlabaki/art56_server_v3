@@ -9,7 +9,7 @@ import {
 } from "../interface/venue-domain-repository-interface";
 import { VenueDomainChallenge } from "../../use-cases/venue/venue-domain/venue-domain-registrar";
 import { auditRequestActorId, proposalAuditRequested } from "../../use-cases/venue-audit/proposal-audit";
-import { appendVenueAudit, venueAuditEnabled } from "../../use-cases/venue-audit/store";
+import { appendVenueAudit } from "../../use-cases/venue-audit/store";
 
 function mapRow(row: {
     id: string;
@@ -92,7 +92,7 @@ export class PrismaVenueDomainRepository implements VenueDomainRepository {
         };
         try {
             const actor = auditRequestActorId();
-            if (!actor || !venueAuditEnabled(venueId)) return await write(this.prisma);
+            if (!actor) return await write(this.prisma);
             return await this.prisma.$transaction(async (tx) => {
                 await tx.$queryRaw`SELECT id FROM venue WHERE id = ${venueId} FOR UPDATE`;
                 return write(tx, actor);

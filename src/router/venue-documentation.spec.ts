@@ -20,6 +20,7 @@ const { db, s3Send } = vi.hoisted(() => ({
         venueDocumentItem: { findFirst: vi.fn(), create: vi.fn(), findMany: vi.fn() },
         user: { findMany: vi.fn() },
         venueDocumentOperation: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
+        venueAuditEvent: { create: vi.fn() },
     },
     s3Send: vi.fn(),
 }));
@@ -64,7 +65,6 @@ afterAll(async () => { await new Promise<void>((resolve) => server.close(() => r
 beforeEach(() => {
     vi.resetAllMocks();
     vi.stubEnv("JWT_SECRET_KEY", secret);
-    vi.stubEnv("VENUE_AUDIT_SPACE_IDS", "");
     vi.stubEnv("AWS_BUCKET_NAME", "fixture-bucket");
     vi.stubEnv("AWS_REGION", "us-east-1");
     db.$transaction.mockImplementation(async (callback) => callback(db));
@@ -76,6 +76,7 @@ beforeEach(() => {
     db.venueDocumentOperation.findUnique.mockResolvedValue(null);
     db.venueDocumentItem.findFirst.mockResolvedValue(null);
     db.venueDocumentItem.create.mockResolvedValue({ id: "library-item" });
+    db.venueAuditEvent.create.mockResolvedValue({ id: "audit-1" });
     s3Send.mockResolvedValue({});
 });
 afterEach(() => vi.unstubAllEnvs());

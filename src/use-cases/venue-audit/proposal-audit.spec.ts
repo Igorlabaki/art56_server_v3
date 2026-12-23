@@ -32,7 +32,6 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe("proposal audit", () => {
     it("records actual monetary and courtesy differences without copying client information", async () => {
-        vi.stubEnv("VENUE_AUDIT_SPACE_IDS", "space");
         const { db, create } = fixture();
         await inRequest(async () => {
             const before = await lockProposalAuditSnapshot(db, proposal.id);
@@ -53,14 +52,15 @@ describe("proposal audit", () => {
         expect(JSON.stringify(event)).not.toMatch(/private@example|PUBLIC00|Pessoa privada/);
     });
 
-    it("ignores a no-op and skips spaces outside the pilot", async () => {
-        vi.stubEnv("VENUE_AUDIT_SPACE_IDS", "space");
+    it("ignores a no-op and still records another space", async () => {
+        vi.stubEnv("VENUE_AUDIT_SPACE_IDS", "unrelated");
         const { db, create } = fixture();
         await inRequest(async () => {
             const before = await lockProposalAuditSnapshot(db, proposal.id);
             await recordProposalAudit(db, "PROPOSAL_UPDATED", proposal, before);
             await recordProposalAudit(db, "PROPOSAL_CREATED", { ...proposal, venueId: "other" }, null);
         });
-        expect(create).not.toHaveBeenCalled();
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(create.mock.calls[0][0].data).toMatchObject({ venueId: "other", action: "PROPOSAL_CREATED" });
     });
 });

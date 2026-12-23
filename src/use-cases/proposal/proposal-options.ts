@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { reconcilePendingReview } from "../event-reviews/workflow";
 import { Prisma, Proposal } from "@prisma/client";
 import { lockProposalAuditSnapshot, proposalAuditRequested, recordProposalAudit, writeProposalAudit } from "../venue-audit/proposal-audit";
-import { venueAuditEnabled } from "../venue-audit/store";
 import { z } from "zod";
 import { HttpBadRequestError } from "../../errors/errors-type/htttp-bad-request-error";
 import { HttpResourceNotFoundError } from "../../errors/errors-type/http-resource-not-found-error";
@@ -467,7 +466,7 @@ export async function writeProposalOptionEditor(id: string, userId: string | und
                 throw error;
             }
         }
-        if (proposalAuditRequested() && venueAuditEnabled(fresh.venueId)) {
+        if (proposalAuditRequested()) {
             const previousDraft = options.safeParse(state?.draft);
             await writeProposalAudit(tx, fresh, request.publish ? "OPTIONS_PUBLISHED" : "OPTIONS_SAVED", [
                 { field: "draftRevision", before: state?.draftRevision ?? null, after: current.draftRevision },

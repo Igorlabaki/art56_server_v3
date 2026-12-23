@@ -7,7 +7,6 @@ import timezone from "dayjs/plugin/timezone";
 import { z } from "zod";
 import { ensureAuthenticate } from "../middleware/ensureAuthenticate";
 import prisma from "../services/prisma-client";
-import { venueAuditEnabled } from "../use-cases/venue-audit/store";
 import { insufficientVenuePermission, venueAccessNotFound, venueMembership, venuePermissions } from "../use-cases/venue-access/policy";
 import { accessActor, accessHandler, accessIdentifier } from "./venue-access";
 import { emptyAuditSummary, summarizeAudit } from "../use-cases/venue-audit/list-summary";
@@ -112,7 +111,6 @@ venueAuditRoutes.use((_req, res, next) => {
 });
 venueAuditRoutes.get("/", accessHandler(async (req, res) => {
     const scope = await auditReadScope(req);
-    if (!venueAuditEnabled(scope.venueId)) return res.json({ enabled: false, items: [], nextCursor: null });
     const { cursor, pageToken, limit, includeSummary, ...filters } = querySchema.parse(req.query);
     const scopeKey = createHash("sha256").update(JSON.stringify([accessActor(req), scope.venueId, scope.categories, filters, limit])).digest("hex");
     let token: z.infer<typeof pageTokenSchema> | undefined;
@@ -165,7 +163,6 @@ venueAuditRoutes.get("/", accessHandler(async (req, res) => {
 
 venueAuditRoutes.get("/people", accessHandler(async (req, res) => {
     const scope = await auditReadScope(req);
-    if (!venueAuditEnabled(scope.venueId)) return res.json({ people: [] });
     const { name, selected, ...filters } = peopleSchema.parse(req.query);
     const { where, period, allowed } = auditWhere(scope, filters, new Date());
     if (period.until <= period.from) return res.status(400).json({ message: "Escolha um período válido." });
@@ -188,7 +185,6 @@ venueAuditRoutes.get("/people", accessHandler(async (req, res) => {
 
 venueAuditRoutes.get("/:eventId", accessHandler(async (req, res) => {
     const { venueId, categories, canOpenProposal } = await auditReadScope(req);
-    if (!venueAuditEnabled(venueId)) throw venueAccessNotFound();
     const id = z.string().uuid().parse(req.params.eventId);
     const event = await prisma.venueAuditEvent.findFirst({ where: { venueId, id, category: { in: categories } } });
     if (!event) throw venueAccessNotFound();

@@ -3,14 +3,13 @@ import type { Prisma, Proposal } from "@prisma/client";
 import type { RequestHandler } from "express";
 import { readOptionalUserId } from "../../middleware/ensureAuthenticate";
 import type { AuthenticatedRequest } from "../../types/authenticated-request";
-import { appendVenueAudit, type AuditChange, venueAuditEnabled } from "./store";
+import { appendVenueAudit, type AuditChange } from "./store";
 
 type AuditContext = { actorId?: string; origin: "PANEL" | "PUBLIC_LINK" };
 const context = new AsyncLocalStorage<AuditContext>();
 
 function bindAuditContext(origin?: AuditContext["origin"]): RequestHandler {
     return (req, _res, next) => {
-        if (!process.env.VENUE_AUDIT_SPACE_IDS?.trim()) return next();
         const actorId = (req as Partial<AuthenticatedRequest>).user?.id ?? readOptionalUserId(req) ?? undefined;
         context.run({ actorId, origin: origin ?? (actorId ? "PANEL" : "PUBLIC_LINK") }, next);
     };
@@ -20,7 +19,7 @@ export const proposalAuditContext = bindAuditContext();
 export const publicProposalAuditContext = bindAuditContext("PUBLIC_LINK");
 
 export function proposalAuditRequested(): boolean {
-    return context.getStore() !== undefined && Boolean(process.env.VENUE_AUDIT_SPACE_IDS?.trim());
+    return context.getStore() !== undefined;
 }
 
 export function auditRequestActorId(): string | undefined {
@@ -30,7 +29,7 @@ export function auditRequestActorId(): string | undefined {
 export async function recordCommercialDenial(
     db: Prisma.TransactionClient, venueId: string, actorId: string, reason: "DISCOUNT" | "COURTESY",
 ) {
-    if (!proposalAuditRequested() || !venueAuditEnabled(venueId)) return;
+    if (!proposalAuditRequested()) return;
     try {
         await db.venueAuditEvent.create({
             data: {
@@ -97,7 +96,7 @@ export async function lockProposalAuditSnapshot(db: Prisma.TransactionClient, pr
     const rows = await db.$queryRaw<Array<{ venueId: string }>>`
         SELECT venueId FROM proposal WHERE id = ${proposalId} FOR UPDATE
     `;
-    if (!rows[0] || !venueAuditEnabled(rows[0].venueId)) return null;
+    if (!rows[0]) return null;
     const proposal = await db.proposal.findUniqueOrThrow({ where: { id: proposalId } });
     return snapshot(db, proposal);
 }
@@ -110,7 +109,7 @@ export async function recordProposalAudit(
     milestones: AuditChange[] = [],
 ) {
     const actor = context.getStore();
-    if (!actor || !proposal || !venueAuditEnabled(proposal.venueId)) return;
+    if (!actor || !proposal) return;
     const after = action === "PROPOSAL_DELETED" ? null : await snapshot(db, proposal);
     const state = after ?? before;
     if (!state) return;

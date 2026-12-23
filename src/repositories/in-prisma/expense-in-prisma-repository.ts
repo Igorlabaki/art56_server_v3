@@ -9,12 +9,12 @@ import { AnalysisExpenseRequestParamSchema } from "../../zod/expense/analysis-ex
 import { reportYearRange } from "../../functions/report-year-range"
 import { AdsExpenseRow } from "../../functions/report-ads"
 import { auditRequestActorId, proposalAuditRequested } from "../../use-cases/venue-audit/proposal-audit"
-import { appendVenueAudit, type AuditChange, venueAuditEnabled } from "../../use-cases/venue-audit/store"
+import { appendVenueAudit, type AuditChange } from "../../use-cases/venue-audit/store"
 
 async function auditExpense(tx: Prisma.TransactionClient, before: Expense | null, after: Expense | null) {
   const actorId = auditRequestActorId();
   const expense = after ?? before;
-  if (!actorId || !expense || !venueAuditEnabled(expense.venueId)) return;
+  if (!actorId || !expense) return;
   const snapshot = (row: Expense | null) => ({
     amountCents: row ? Math.round(row.amount * 100) : null,
     expenseDate: row?.paymentDate?.toISOString() ?? null,
@@ -52,7 +52,7 @@ export class PrismaExpenseRepository implements ExpenseRepositoryInterface {
           ...rest,
         },
       });
-      if (!proposalAuditRequested() || !venueAuditEnabled(rest.venueId)) return write(this.prisma);
+      if (!proposalAuditRequested()) return write(this.prisma);
       return this.prisma.$transaction(async (tx) => {
         const saved = await write(tx);
         await auditExpense(tx, null, saved);

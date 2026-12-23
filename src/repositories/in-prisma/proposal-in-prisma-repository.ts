@@ -25,7 +25,6 @@ import { LinkTreeReferralUnavailable } from "../../errors/errors-type/link-tree-
 import { partnerWritesEnabled } from "../../functions/partner-activation";
 import { assertProposalHistoryKept, protectClosedCommission } from "../../use-cases/partners/protect";
 import { lockProposalAuditSnapshot, proposalAuditRequested, recordProposalAudit } from "../../use-cases/venue-audit/proposal-audit";
-import { venueAuditEnabled } from "../../use-cases/venue-audit/store";
 
 const LIST_SECRET_KEYS = ["rateBps", "secretHash", "partnerLabel", "secret", "publicDigest"] as const;
 
@@ -133,7 +132,7 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
     write: (db: PrismaClient | Prisma.TransactionClient, publicCode: string) => Promise<Proposal>,
   ): Promise<Proposal | null> {
     const origin = readOrigin(params);
-    const audit = proposalAuditRequested() && venueAuditEnabled(params.venueId);
+    const audit = proposalAuditRequested();
     if (!origin || !(await attributionWanted(this.prisma, params.venueId, origin))) {
       if (audit) return createWithUniquePublicCode((publicCode) => this.prisma.$transaction(async (tx) => {
         const proposal = await write(tx, publicCode);
