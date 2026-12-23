@@ -1,4 +1,4 @@
-import { PrismaClient, Service } from "@prisma/client"
+import { Prisma, PrismaClient, Service } from "@prisma/client"
 import { HttpBadRequestError } from "../../errors/errors-type/htttp-bad-request-error";
 import { ServiceRepositoryInterface } from "../interface/service-repository-interface"
 import { ServiceForQuote } from "../../functions/quote-service-lines"
@@ -6,34 +6,50 @@ import { CreateServiceRequestParams } from "../../zod/services/create-service-pa
 import { ListServiceRequestQuerySchema } from "../../zod/services/list-service-query-schema"
 import { UpdateServiceRequestParams } from "../../zod/services/update-service-params-schema"
 import { GetByNameServiceSchema } from "../../zod/services/get-by-name-service-params-schema"
+import { assertMenuPhotos, identifyMenu, readGallery, readMenu } from "../../functions/service-menu";
+import { catalogServiceState, catalogServiceVersion } from "../../functions/service-catalog-version";
+import { HttpConflictError } from "../../errors/errors-type/htttp-conflict-error";
 
 export class PrismaServiceRepository implements ServiceRepositoryInterface {
 
     constructor (private readonly prisma: PrismaClient){}
   
     async create (params: CreateServiceRequestParams): Promise<Service | null> {
-      await this.assertGallery(params.venueId, params.gallery);
-      return await this.prisma.service.create({
-        data:{
-          ...params,
-        },
-      })
+      assertMenuPhotos(params.menu, params.gallery ?? []);
+      const write = async (db: Prisma.TransactionClient | PrismaClient) => {
+        await this.assertGallery(params.venueId, params.gallery, undefined, db);
+        return db.service.create({
+          data: { ...params, ...(params.menu ? { menu: identifyMenu(params.menu) } : {}) },
+        });
+      };
+      return params.gallery?.length ? this.prisma.$transaction(write) : write(this.prisma);
     }
   
    async update (reference: UpdateServiceRequestParams): Promise<Service  | null> {
-      if (reference.data.gallery) {
-        const service = await this.getById(reference.serviceId);
-        if (!service) return null;
-        await this.assertGallery(service.venueId, reference.data.gallery);
-      }
-      return await this.prisma.service.update({
-        where:{
-          id: reference.serviceId
-        },
-        data:{
-          ...reference.data
+      const change = reference.data;
+      const needsSnapshot = reference.expectedVersion || change.menu !== undefined || change.gallery !== undefined;
+      const conflict = () => new HttpConflictError("O serviço foi alterado. Recarregue antes de salvar.", true);
+      const write = async (db: Prisma.TransactionClient | PrismaClient) => {
+        const current = needsSnapshot ? await db.service.findUnique({ where: { id: reference.serviceId } }) : null;
+        if (needsSnapshot && !current) return null;
+        if (current && (current.archivedAt || (reference.expectedVersion && reference.expectedVersion !== catalogServiceVersion(current)))) {
+          throw conflict();
         }
-      })
+        if (current && (change.menu !== undefined || change.gallery !== undefined)) {
+          assertMenuPhotos(change.menu ?? readMenu(current.menu), change.gallery ?? readGallery(current.gallery) ?? []);
+          await this.assertGallery(current.venueId, change.gallery, undefined, db);
+        }
+        return db.service.update({
+          where: { id: reference.serviceId, ...(current ? catalogServiceState(current) : {}) },
+          data: { ...change, ...(change.menu ? { menu: identifyMenu(change.menu) } : {}) },
+        });
+      };
+      try {
+        return await (change.gallery?.length ? this.prisma.$transaction(write) : write(this.prisma));
+      } catch (error) {
+        if (needsSnapshot && error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") throw conflict();
+        throw error;
+      }
     } 
 
     async getByVenueId (reference: string): Promise<Service [] | null> {
@@ -97,18 +113,32 @@ export class PrismaServiceRepository implements ServiceRepositoryInterface {
       })
     }
 
-    async assertGallery(venueId: string, gallery: CreateServiceRequestParams["gallery"]) {
+    async validateGallery(venueId: string, gallery: CreateServiceRequestParams["gallery"], proposalId?: string,
+      db: Prisma.TransactionClient | PrismaClient = this.prisma) {
       if (!gallery?.length) return;
-      const files = await this.prisma.serviceArtwork.findMany({
-        where: { venueId, id: { in: gallery.map((entry) => entry.id) }, deletingAt: null },
+      const scope = {
+        venueId,
+        id: { in: gallery.map((entry) => entry.id) },
+        deletingAt: null,
+        OR: [{ uploadContext: null }, { uploadContext: "catalog" }, ...(proposalId ? [{ uploadContext: proposalId }] : [])],
+      };
+      const files = await db.serviceArtwork.findMany({
+        where: scope,
         select: { id: true, mimeType: true },
       });
       const types = new Map(files.map((file) => [file.id, file.mimeType]));
       if (gallery.some((entry) => types.get(entry.id) !== entry.mimeType)) {
         throw new HttpBadRequestError("Uma das artes não pertence a este espaço.");
       }
-      const linked = await this.prisma.serviceArtwork.updateMany({
-        where: { venueId, id: { in: gallery.map((entry) => entry.id) }, deletingAt: null },
+      return scope;
+    }
+
+    async assertGallery(venueId: string, gallery: CreateServiceRequestParams["gallery"], proposalId?: string,
+      db: Prisma.TransactionClient | PrismaClient = this.prisma) {
+      const scope = await this.validateGallery(venueId, gallery, proposalId, db);
+      if (!scope || !gallery) return;
+      const linked = await db.serviceArtwork.updateMany({
+        where: scope,
         data: { linkedAt: new Date() },
       });
       if (linked.count !== gallery.length) throw new HttpBadRequestError("Uma das artes expirou. Envie o arquivo novamente.");

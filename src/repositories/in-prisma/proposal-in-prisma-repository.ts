@@ -220,10 +220,17 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
         },
       })
     }
-    return this.withCommissionGuard(reference.proposalId, {
-      ...rest,
-      servicesChanged: serviceIds !== undefined || serviceLines !== undefined,
-    }, run, "whatsapp" in rest || "completeClientName" in rest)
+    try {
+      return await this.withCommissionGuard(reference.proposalId, {
+        ...rest,
+        servicesChanged: serviceIds !== undefined || serviceLines !== undefined,
+      }, run, "whatsapp" in rest || "completeClientName" in rest)
+    } catch (error) {
+      if (reference.expectedUpdatedAt && error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
+        throw new HttpConflictError("O orçamento foi alterado. Recarregue antes de salvar.", true);
+      }
+      throw error;
+    }
   }
 
   private withCommissionGuard(

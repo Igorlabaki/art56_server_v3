@@ -3,10 +3,10 @@ export class HttpConflictError extends Error {
     name: string;
     message: string;
     
-    constructor(message: string) {
+    constructor(message: string, exact = false) {
         super(message);
         this.statusCode = 409;
         this.name = "Conflito";
-        this.message = `${message} ja registrado.`;
+        this.message = exact ? message : `${message} ja registrado.`;
     }
 }

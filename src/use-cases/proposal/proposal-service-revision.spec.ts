@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({
-    proposal: { findUnique: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
+    proposal: { findUnique: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
     proposalServiceRevision: { findFirst: vi.fn(), update: vi.fn() },
     $transaction: vi.fn(),
 }));
@@ -21,6 +21,7 @@ describe("aceite de revisão comercial dos serviços", () => {
     beforeEach(() => {
         vi.resetAllMocks();
         db.proposal.findUnique.mockResolvedValue({ id: proposalId });
+        db.proposal.findFirst.mockResolvedValue(null);
         db.$transaction.mockImplementation((callback) => callback(db));
     });
 

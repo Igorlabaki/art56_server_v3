@@ -7,6 +7,7 @@ import { serviceAddOnsSchema, serviceAttendanceSchema, serviceGalleriesSchema, s
 
 export const updateProposalPerPersonRequestParams = z.object({
     proposalId: z.string(),
+    expectedUpdatedAt: z.string().datetime({ offset: true }).optional(),
     data: z.object({
         completeClientName: z.string(),
         completeCompanyName: z.string().optional(),

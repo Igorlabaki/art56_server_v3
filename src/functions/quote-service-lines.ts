@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { serviceAddOnSchema } from "../zod/proposal/service-composition-schema";
 import type { z } from "zod";
 import { serviceGallerySchema, serviceMenuSchema } from "../zod/services/service-menu-schema";
+import { publicServiceComposition } from "./service-menu";
 import { calcEventDuration } from "./calc-event-duration";
 import { HttpBadRequestError } from "../errors/errors-type/htttp-bad-request-error";
 
@@ -124,8 +125,7 @@ export function quoteServiceLines(input: {
         const amount = addOns?.length
             ? (Math.round(baseAmount * 100) + addOns.reduce((total, item) => total + item.unitPriceCents * item.quantity, 0)) / 100
             : baseAmount;
-        const menu = input.copyComposition ? serviceMenuSchema.safeParse(service.menu) : undefined;
-        const gallery = input.copyComposition ? serviceGallerySchema.safeParse(service.gallery) : undefined;
+        const composition = input.copyComposition ? publicServiceComposition(service.menu, service.gallery) : {};
         return {
             serviceId: service.id,
             pricingType: service.pricingType,
@@ -135,9 +135,9 @@ export function quoteServiceLines(input: {
             courtesyQuantity,
             ...(attendanceEntry ? { halfQuantity, manualAttendance: attendanceEntry.attended !== undefined } : {}),
             ...(addOns ? { addOns } : {}),
-            ...(menu?.success ? { menu: menu.data } : {}),
-            ...(gallery?.success ? { gallery: gallery.data.filter((entry) => entry.isPublic) } : {}),
-            ...((menu?.success || gallery?.success) && service.name ? { serviceName: service.name } : {}),
+            ...(composition.menu ? { menu: composition.menu } : {}),
+            ...(composition.gallery ? { gallery: composition.gallery } : {}),
+            ...((composition.menu || composition.gallery) && service.name ? { serviceName: service.name } : {}),
             amount,
         };
     });

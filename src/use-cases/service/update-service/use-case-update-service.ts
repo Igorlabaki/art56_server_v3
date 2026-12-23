@@ -4,6 +4,7 @@ import { UpdateServiceRequestParams } from "../../../zod/services/update-service
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error"
 import { ServiceRepositoryInterface } from "../../../repositories/interface/service-repository-interface"
 import { ServiceAuthorizer } from "../service-authorizer"
+import { catalogServiceVersion } from "../../../functions/service-catalog-version";
 
 class UpdateServiceUseCase {
     constructor(
@@ -46,6 +47,7 @@ class UpdateServiceUseCase {
 
         const updatedService = await this.serviceRepository.update({
             serviceId: param.serviceId,
+            expectedVersion: param.expectedVersion,
             data,
         })
 
@@ -61,7 +63,8 @@ class UpdateServiceUseCase {
             success: true,
             message: `Servico atualizado(a) com sucesso`,
             data: {
-                ...updatedService
+                ...updatedService,
+                version: catalogServiceVersion(updatedService),
             },
             count: 1,
             type: "Service"

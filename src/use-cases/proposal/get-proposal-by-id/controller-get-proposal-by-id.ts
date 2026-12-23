@@ -3,6 +3,7 @@ import { handleErrors } from "../../../errors/error-handler";
 import { GetProposalByIdUseCase } from "./use-case-get-proposal-by-id";
 import { getByIdProposalSchema } from "../../../zod/proposal/get-by-id-proposal-params-schema";
 import { paymentFilePath } from "../../../services/venue-private-file";
+import { publicServiceComposition } from "../../../functions/service-menu";
 
 
 class GetProposalByIdController {
@@ -19,7 +20,14 @@ class GetProposalByIdController {
             }
             return resp.status(200).json({
                 ...proposalById,
-                data: { ...proposalById.data, histories: [], payments: [], personList: [] },
+                data: {
+                    ...proposalById.data,
+                    histories: [], payments: [], personList: [],
+                    proposalServices: proposalById.data.proposalServices.map(({ service, menu, gallery, ...line }) => {
+                        const { menu: _catalogMenu, gallery: _catalogGallery, ...display } = service;
+                        return { ...line, ...publicServiceComposition(menu, gallery), service: display };
+                    }),
+                },
             });
         } catch (error) {
             // Chamar o handleErrors para formatar o erro

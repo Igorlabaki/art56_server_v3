@@ -129,7 +129,13 @@ export async function previewServiceArtwork(req: AuthenticatedRequest, res: Resp
     try {
         const { venueId, id } = req.params;
         await authorizeArtworkEditor(req, venueId);
-        const artwork = await prisma.serviceArtwork.findFirst({ where: { id, venueId } });
+        const proposalId = typeof req.query.proposalId === "string" ? req.query.proposalId : undefined;
+        const artwork = await prisma.serviceArtwork.findFirst({
+            where: {
+                id, venueId, deletingAt: null,
+                OR: [{ uploadContext: null }, { uploadContext: "catalog" }, ...(proposalId ? [{ uploadContext: proposalId }] : [])],
+            },
+        });
         if (!artwork) throw new HttpResourceNotFoundError("Arte do cardápio");
         await sendArtwork(artwork, res);
     } catch (error) {

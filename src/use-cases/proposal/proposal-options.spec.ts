@@ -195,3 +195,42 @@ it("exige uma nova revisão quando o preço muda antes da publicação", async (
     })).rejects.toMatchObject({ statusCode: 409 });
     expect(db.proposalOptionSet.updateMany).toHaveBeenCalledTimes(1);
 });
+
+it("publica a mesma cópia de cardápio revisada, mesmo com catálogo alterado entre requisições", async () => {
+    vi.clearAllMocks();
+    const serviceId = randomUUID();
+    const proposal = { id: proposalId, venueId: "venue", type: "EVENT", updatedAt: new Date() };
+    const catalog = { id: serviceId, name: "Buffet Essencial", menu: [
+        { name: "Entradas", items: [{ name: "Croquete de costela" }] },
+    ], gallery: [] };
+    db.proposal.findUnique.mockResolvedValue(proposal);
+    db.proposal.findUniqueOrThrow.mockResolvedValue(proposal);
+    db.venue.findUniqueOrThrow.mockResolvedValue({ maxGuest: 100 });
+    db.service.findMany.mockResolvedValue([catalog]);
+    db.proposalOptionSet.findUnique.mockResolvedValue({ draftRevision: 0, publishedRevision: 0, selectedOptionId: null });
+    db.proposalOptionSet.updateMany.mockResolvedValue({ count: 1 });
+    db.$transaction.mockImplementation(async (callback) => callback(db));
+    db.quote.mockResolvedValue({ data: { ...snapshot.quote, totalAmount: 10730, serviceLines: [
+        { serviceId, pricingType: "PER_PERSON", unitPrice: 145, quantity: 80, halfQuantity: 8, courtesyQuantity: 2, amount: 10730 },
+    ] } });
+    const request = saveProposalOptions.parse({
+        revision: 0, review: true,
+        options: [{ id: optionId, name: "Essencial", date: "2027-05-16", startHour: "17:00", endHour: "23:00",
+            guestNumber: 80, serviceIds: [serviceId] }],
+    });
+    const review = await writeProposalOptionEditor(proposalId, "user", request);
+    expect(review.reviewKey).toBeTruthy();
+    expect(review.options[0].serviceMenus?.[serviceId][0].items[0]).toEqual({
+        id: expect.any(String), name: "Croquete de costela",
+    });
+    const optionSet = { draftRevision: 1, publishedRevision: 0, selectedOptionId: null, draft: review.options };
+    db.proposal.findUnique.mockResolvedValue({ ...proposal, optionSet });
+    db.proposalOptionSet.findUnique.mockResolvedValue(optionSet);
+    db.service.findMany.mockResolvedValue([{ ...catalog, menu: [{ name: "Entradas", items: [{ name: "Bruschetta" }] }] }]);
+    const published = await writeProposalOptionEditor(proposalId, "user", {
+        ...request, revision: review.revision, publish: true, reviewKey: review.reviewKey, options: review.options,
+    });
+    expect(published.preview[0].services[0]).toMatchObject({
+        amount: 10730, menu: review.options[0].serviceMenus?.[serviceId],
+    });
+});

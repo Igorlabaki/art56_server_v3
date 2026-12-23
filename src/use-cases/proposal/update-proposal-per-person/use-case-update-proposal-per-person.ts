@@ -14,12 +14,13 @@ import { UpdateProposalPerPersonRequestParams } from "../../../zod/proposal/upda
 import { calcEventDuration } from "../../../functions/calc-event-duration";
 import { resolveEventCategory } from "../../../functions/event-category";
 import { assertChosenServiceHours, quoteServiceLines, serviceCourtesyMap, serviceHoursMap, storedNegotiatedPrices, storedServiceAttendance, sumServiceQuote } from "../../../functions/quote-service-lines";
-import { serviceGallerySchema, serviceMenuSchema } from "../../../zod/services/service-menu-schema";
+import { proposalServiceComposition } from "../../../functions/service-menu";
 import { storedServiceAddOns } from "../../../functions/quote-service-lines";
 import { assertCourtesyAllowed, assertDiscountAllowed, CourtesyAuthorizer, EDIT_PROPOSAL_DENIAL } from "../proposal-quote-authorizer";
 import { applyProposalDiscount, discountPercentValue, NO_DISCOUNT } from "../../../functions/proposal-discount";
 import { HttpBadRequestError } from "../../../errors/errors-type/htttp-bad-request-error";
 import { HttpForbiddenError } from "../../../errors/errors-type/http-forbidden-error";
+import { HttpConflictError } from "../../../errors/errors-type/htttp-conflict-error";
 import { NO_QUOTE_MESSAGE } from "../quote-proposal/use-case-quote-proposal";
 import { negotiatedRental, quoteRental, rentalUnit, rentalWrite, resolveRental } from "../rental-pricing";
 class UpdateProposalPerPersonUseCase {
@@ -41,6 +42,10 @@ class UpdateProposalPerPersonUseCase {
         if (!proposal) {
             throw new HttpResourceNotFoundError("Orcamento")
         }
+        const expectedUpdatedAt = param.expectedUpdatedAt ? new Date(param.expectedUpdatedAt) : undefined;
+        if (expectedUpdatedAt && proposal.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+            throw new HttpConflictError("O orçamento foi alterado. Recarregue antes de salvar.", true);
+        }
         if (proposal.optionSet?.publishedRevision || (proposal.optionSet?.draftOptionCount ?? 0) > 1) {
             throw new HttpBadRequestError("Use Gerenciar opções para alterar a composição do orçamento.");
         }
@@ -56,7 +61,7 @@ class UpdateProposalPerPersonUseCase {
             }
             for (const gallery of Object.values(serviceGalleries ?? {})) {
                 if (!this.serviceRepository.assertGallery) throw new HttpForbiddenError(EDIT_PROPOSAL_DENIAL.message);
-                await this.serviceRepository.assertGallery(proposal.venueId, gallery);
+                await this.serviceRepository.assertGallery(proposal.venueId, gallery, proposal.id);
             }
         }
         const nextExemption = exemptGuestCount ?? proposal.exemptGuestCount ?? 0;
@@ -81,8 +86,12 @@ class UpdateProposalPerPersonUseCase {
             );
         }
 
-        const courtesyByServiceId = serviceCourtesyMap(serviceCourtesy)
-        await assertCourtesyAllowed(this.courtesyAuthorizer, authUserId, proposal.venueId, courtesyByServiceId)
+        const explicitCourtesy = serviceCourtesyMap(serviceCourtesy)
+        await assertCourtesyAllowed(this.courtesyAuthorizer, authUserId, proposal.venueId, explicitCourtesy)
+        const courtesyByServiceId = serviceCourtesy === undefined
+            ? Object.fromEntries((proposal.proposalServices ?? []).filter((line) => serviceIds.includes(line.serviceId))
+                .map((line) => [line.serviceId, line.courtesyQuantity ?? 0]))
+            : explicitCourtesy
         const percent = param.data.type === "BARTER" ? 0 : discountPercentValue(discountPercent)
         await assertDiscountAllowed(this.courtesyAuthorizer, authUserId, proposal.venueId, percent)
 
@@ -145,13 +154,10 @@ class UpdateProposalPerPersonUseCase {
         }).map((line) => {
             const catalog = quotedServices.find((service) => service.id === line.serviceId);
             const stored = storedById.get(line.serviceId);
-            const menu = serviceMenuSchema.safeParse(serviceMenus?.[line.serviceId] ?? stored?.menu ?? catalog?.menu);
-            const gallery = serviceGallerySchema.safeParse(serviceGalleries?.[line.serviceId] ?? stored?.gallery ?? catalog?.gallery);
             return {
                 ...line,
                 ...(stored?.serviceName || catalog?.name ? { serviceName: stored?.serviceName ?? catalog?.name } : {}),
-                ...(menu.success ? { menu: menu.data } : {}),
-                ...(gallery.success ? { gallery: gallery.data.filter((art) => art.isPublic) } : {}),
+                ...proposalServiceComposition(stored, catalog, serviceMenus?.[line.serviceId], serviceGalleries?.[line.serviceId]),
             };
         })
         const totalAmountService = sumServiceQuote(serviceLines)
@@ -170,6 +176,7 @@ class UpdateProposalPerPersonUseCase {
         }
         const withLines = (update: UpdateProposalInDbParam): UpdateProposalInDbParam => ({
             ...update,
+            expectedUpdatedAt,
             data: hasAcceptedComposition ? update.data : { ...update.data, serviceLines },
         })
 

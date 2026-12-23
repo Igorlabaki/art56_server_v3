@@ -11,6 +11,7 @@ const description = z.string().max(500, "Descricao passa de 500 caracteres").opt
 
 export const updateServiceSchema = z.object({
     serviceId: z.string(),
+    expectedVersion: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     data: z.object({
         name: z.string().min(1).optional(),
         price: z.coerce.number().min(0, "Preco do servico nao pode ser negativo").optional(),

@@ -6,7 +6,7 @@ import { GetByNameServiceSchema } from "../../zod/services/get-by-name-service-p
 import { ServiceForQuote } from "../../functions/quote-service-lines";
 
 export interface ServiceRepositoryInterface {
-  assertGallery?: (venueId: string, gallery: CreateServiceRequestParams["gallery"]) => Promise<void>
+  assertGallery?: (venueId: string, gallery: CreateServiceRequestParams["gallery"], proposalId?: string) => Promise<void>
   delete: (params: string) => Promise<Service | null>
   getById: (params: string) => Promise<Service | null>
   getByVenueId: (params: string) => Promise<Service[] | null>

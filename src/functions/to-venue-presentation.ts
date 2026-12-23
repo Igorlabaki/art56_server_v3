@@ -1,4 +1,5 @@
 import { resolvedPublicVenueLinks, VenueLinkRow } from "./venue-link";
+import { publicServiceComposition } from "./service-menu";
 
 export type VenuePresentationPricingModel =
     | "PER_PERSON"
@@ -102,15 +103,17 @@ export function toVenuePresentation(source: VenuePublicPresentationSource) {
     const services = source.services
         .slice()
         .sort((left, right) => left.name.localeCompare(right.name, "pt-BR"))
-        .map((service) => ({
-            id: service.id,
-            name: service.name,
-            description: service.description,
-            imageUrl: service.imageUrl,
-            ...(Array.isArray(service.menu) && service.menu.length ? { menu: service.menu } : {}),
-            ...(Array.isArray(service.gallery) && service.gallery.some((art) => art?.isPublic === true)
-                ? { gallery: service.gallery.filter((art) => art?.isPublic === true) } : {}),
-        }));
+        .map((service) => {
+            const { menu, gallery } = publicServiceComposition(service.menu, service.gallery);
+            return {
+                id: service.id,
+                name: service.name,
+                description: service.description,
+                imageUrl: service.imageUrl,
+                ...(menu?.length ? { menu } : {}),
+                ...(gallery?.length ? { gallery } : {}),
+            };
+        });
 
     return {
         name: source.name,

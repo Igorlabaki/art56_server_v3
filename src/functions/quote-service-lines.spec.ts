@@ -267,4 +267,31 @@ describe("serviceCourtesyMap e hasCourtesy", () => {
         expect(hasCourtesy({ a: 0, b: 1 })).toBe(true);
         expect(hasCourtesy(undefined)).toBe(false);
     });
+
+    it("copia a composição pública no vínculo e omite foto privada", () => {
+        const photoId = "18075b20-55f1-4b66-bbf4-4132150971bd";
+        const menu = [{ name: "Entradas", items: [{ name: "Croquete", photoArtworkId: photoId }] }];
+        const publicArt = { id: photoId, mimeType: "image/webp" as const, caption: "Croquete", isPublic: true };
+        const copied = quote({
+            copyComposition: true,
+            services: [{
+                id: "svc", venueId: "venue-a", price: 145, pricingType: "PER_PERSON", name: "Buffet",
+                menu, gallery: [publicArt],
+            }],
+        });
+        expect(copied[0]).toEqual(expect.objectContaining({
+            menu, gallery: [publicArt], serviceName: "Buffet", amount: 11600,
+        }));
+        const privateCopy = quote({
+            copyComposition: true,
+            services: [{
+                id: "svc", venueId: "venue-a", price: 145, pricingType: "PER_PERSON", name: "Buffet",
+                menu, gallery: [{ ...publicArt, isPublic: false }],
+            }],
+        });
+        expect(privateCopy[0].menu).toEqual([{ name: "Entradas", items: [{ name: "Croquete" }] }]);
+        expect(privateCopy[0].gallery).toEqual([]);
+        expect(quote({ services: [{ id: "svc", venueId: "venue-a", price: 145, pricingType: "PER_PERSON", menu }] })[0].menu)
+            .toBeUndefined();
+    });
 });

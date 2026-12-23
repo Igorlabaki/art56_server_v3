@@ -38,10 +38,14 @@ export class ServiceAuthorizer {
     }
 
     async canView(userId: string | undefined, venueId: string) {
-        if (!userId) return false;
+        return (await this.catalogPermissions(userId, venueId)).includes("VIEW_VENUE_SERVICES");
+    }
+
+    async catalogPermissions(userId: string | undefined, venueId: string) {
+        if (!userId) return [];
 
         const venue = await this.venueRepository.getById({ venueId });
-        if (!venue) return false;
+        if (!venue) return [];
 
         const link = await this.permissionRepository.getUserVenuePermission({
             userId,
@@ -49,11 +53,9 @@ export class ServiceAuthorizer {
             venueId,
         });
 
-        const granted = (link?.permissions ?? "")
+        return (link?.permissions ?? "")
             .split(",")
             .map((item) => item.trim())
             .filter(Boolean);
-
-        return granted.includes("VIEW_VENUE_SERVICES");
     }
 }

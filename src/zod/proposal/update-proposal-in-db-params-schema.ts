@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { RentalPricingSnapshot } from "../../use-cases/proposal/rental-pricing";
 import { serviceAddOnSchema } from "./service-composition-schema";
-import { serviceGallerySchema } from "../services/service-menu-schema";
+import { serviceGallerySchema, serviceMenuSchema } from "../services/service-menu-schema";
 import { optionalProposalEmail } from "./proposal-email-schema";
 import { EVENT_CATEGORIES } from "../../functions/event-category";
 
@@ -47,10 +47,7 @@ export const updateProposalInDbParam = z.object({
             addOns: serviceAddOnSchema.optional(),
             gallery: serviceGallerySchema.optional(),
             serviceName: z.string().optional(),
-            menu: z.array(z.object({
-                name: z.string(),
-                items: z.array(z.object({ name: z.string(), description: z.string().optional() })),
-            })).optional(),
+            menu: serviceMenuSchema.optional(),
             amount: z.number(),
         })).optional(),
         type: z.enum(["PRODUCTION", "BARTER", "OTHER", "EVENT", "OVERNIGHT"]).optional(),

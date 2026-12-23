@@ -69,6 +69,61 @@ describe("UpdateProposalPerDayUseCase", () => {
         serviceRepository.listForQuote.mockResolvedValue([]);
     });
 
+    it("preserva a composição e a tarifa gravadas ao editar diária sem reenviar a seleção", async () => {
+        const serviceId = "buffet";
+        const menu = [{ name: "Entradas", items: [{ name: "Mini quiche" }] }];
+        const updatedAt = new Date("2026-01-03T13:00:00.000Z");
+        proposalRepository.getById.mockResolvedValue({
+            id: "proposal-1", updatedAt,
+            proposalServices: [{
+                serviceId, pricingType: "PER_PERSON", unitPrice: 145, quantity: 80, halfQuantity: 8,
+                courtesyQuantity: 2, manualAttendance: false, amount: 10730, negotiatedPrice: true, menu,
+            }],
+        });
+        serviceRepository.listForQuote.mockResolvedValue([{ id: serviceId, venueId: "venue-1", price: 180, pricingType: "PER_PERSON" }]);
+        venueRepository.getById.mockResolvedValue({
+            id: "venue-1", pricingModel: "PER_DAY", pricePerDay: 100, minimumPrice: null, seasonalFee: [],
+        });
+        await useCase.execute({
+            proposalId: "proposal-1", expectedUpdatedAt: updatedAt.toISOString(),
+            data: { ...baseData, serviceIds: undefined, guestNumber: "80" },
+        });
+        expect(proposalRepository.updateServices).not.toHaveBeenCalled();
+        expect(proposalRepository.update).toHaveBeenCalledWith(expect.objectContaining({
+            expectedUpdatedAt: updatedAt,
+            data: expect.objectContaining({
+                serviceLines: [expect.objectContaining({ serviceId, menu, amount: 10730, unitPrice: 145 })],
+            }),
+        }));
+    });
+
+    it("preserva a composição e a tarifa gravadas ao editar diária reenviando a seleção", async () => {
+        const serviceId = "buffet";
+        const menu = [{ name: "Entradas", items: [{ name: "Mini quiche" }] }];
+        const updatedAt = new Date("2026-01-03T13:00:00.000Z");
+        proposalRepository.getById.mockResolvedValue({
+            id: "proposal-1", updatedAt,
+            proposalServices: [{
+                serviceId, pricingType: "PER_PERSON", unitPrice: 145, quantity: 80, halfQuantity: 8,
+                courtesyQuantity: 2, manualAttendance: false, amount: 10730, negotiatedPrice: true, menu,
+            }],
+        });
+        serviceRepository.listForQuote.mockResolvedValue([{ id: serviceId, venueId: "venue-1", price: 180, pricingType: "PER_PERSON" }]);
+        venueRepository.getById.mockResolvedValue({
+            id: "venue-1", pricingModel: "PER_DAY", pricePerDay: 100, minimumPrice: null, seasonalFee: [],
+        });
+        await useCase.execute({
+            proposalId: "proposal-1", expectedUpdatedAt: updatedAt.toISOString(),
+            data: { ...baseData, serviceIds: [serviceId], guestNumber: "80" },
+        });
+        expect(proposalRepository.update).toHaveBeenCalledWith(expect.objectContaining({
+            expectedUpdatedAt: updatedAt,
+            data: expect.objectContaining({
+                serviceLines: [expect.objectContaining({ serviceId, menu, amount: 10730, unitPrice: 145 })],
+            }),
+        }));
+    });
+
     it("recalcula diaria com adicional e desconto da data de inicio", async () => {
         venueRepository.getById.mockResolvedValue({
             id: "venue-1",

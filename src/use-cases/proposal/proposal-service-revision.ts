@@ -13,7 +13,7 @@ import { PrismaVenueRepository } from "../../repositories/in-prisma/venue-in-pri
 import prisma from "../../services/prisma-client";
 import { protectClosedCommission } from "../partners/protect";
 import { serviceAddOnsSchema, serviceAttendanceSchema, serviceGalleriesSchema, serviceMenusSchema } from "../../zod/proposal/service-composition-schema";
-import { serviceGallerySchema, serviceMenuSchema } from "../../zod/services/service-menu-schema";
+import { proposalServiceComposition, publicServiceComposition } from "../../functions/service-menu";
 import { EDIT_PROPOSAL_DENIAL, ProposalQuoteAuthorizer } from "./proposal-quote-authorizer";
 
 export const serviceRevisionInput = z.object({
@@ -60,7 +60,6 @@ export async function publishServiceRevision(proposalId: string, userId: string,
         throw new HttpBadRequestError("Revise os serviços deste orçamento.");
     }
     const repository = new PrismaServiceRepository(prisma);
-    for (const gallery of Object.values(input.serviceGalleries ?? {})) await repository.assertGallery(proposal.venueId, gallery);
     const byId = new Map(current.map((line) => [line.serviceId, line]));
     const serviceLines = quoteServiceLines({
         venueId: proposal.venueId, serviceIds: ids,
@@ -74,14 +73,11 @@ export async function publishServiceRevision(proposalId: string, userId: string,
         addOns: { ...storedServiceAddOns(current), ...input.serviceAddOns },
     }).map((line) => {
         const stored = byId.get(line.serviceId)!;
-        const menu = serviceMenuSchema.safeParse(input.serviceMenus?.[line.serviceId] ?? stored.menu);
-        const gallery = serviceGallerySchema.safeParse(input.serviceGalleries?.[line.serviceId] ?? stored.gallery);
         return {
             ...line,
             negotiatedPrice: stored.negotiatedPrice,
             serviceName: stored.serviceName ?? stored.service.name,
-            ...(menu.success ? { menu: menu.data } : {}),
-            ...(gallery.success ? { gallery: gallery.data.filter((art) => art.isPublic) } : {}),
+            ...proposalServiceComposition(stored, undefined, input.serviceMenus?.[line.serviceId], input.serviceGalleries?.[line.serviceId]),
         };
     });
     const previousSubtotal = proposal.totalAmount + proposal.discountAmount;
@@ -96,6 +92,9 @@ export async function publishServiceRevision(proposalId: string, userId: string,
             data: { updatedAt: baseUpdatedAt },
         });
         if (!claimed.count) conflict("O orçamento mudou enquanto você preparava a revisão.");
+        for (const gallery of Object.values(input.serviceGalleries ?? {})) {
+            await repository.assertGallery(proposal.venueId, gallery, proposal.id, tx);
+        }
         const saved = await tx.proposalServiceRevision.create({
             data: {
                 proposalId: proposal.id,
@@ -128,11 +127,17 @@ export async function readServiceRevision(key: string, id: string) {
     const latest = await prisma.proposalServiceRevision.findFirst({
         where: { proposalId: proposal.id }, orderBy: { baseUpdatedAt: "desc" }, select: { id: true },
     });
-    const next = revision.next as unknown as { totalAmount: number; serviceLines: Array<Record<string, unknown>> };
+    type RevisionDetails = { totalAmount: number; serviceLines: Array<Record<string, unknown>> };
+    const project = (snapshot: RevisionDetails) => ({
+        totalAmount: snapshot.totalAmount,
+        serviceLines: (snapshot.serviceLines ?? []).map(({ negotiatedPrice, menu, gallery, ...line }) => ({
+            ...line, ...publicServiceComposition(menu, gallery),
+        })),
+    });
     return {
         venueId: proposal.venueId,
-        previous: revision.previous,
-        next: { totalAmount: next.totalAmount, serviceLines: next.serviceLines.map(({ negotiatedPrice, ...line }) => line) },
+        previous: project(revision.previous as unknown as RevisionDetails),
+        next: project(revision.next as unknown as RevisionDetails),
         acceptedAt: revision.acceptedAt,
         active: latest?.id === id && proposal.updatedAt.getTime() === revision.baseUpdatedAt.getTime(),
     };

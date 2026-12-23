@@ -2,9 +2,11 @@ import { z } from "zod";
 import { optionalProposalEmail } from "./proposal-email-schema";
 import { EVENT_CATEGORIES } from "../../functions/event-category";
 import { serviceCourtesySchema } from "./service-courtesy-schema";
+import { serviceGalleriesSchema, serviceMenusSchema } from "./service-composition-schema";
 
 export const updateProposalPerDayRequestParams = z.object({
     proposalId: z.string(),
+    expectedUpdatedAt: z.string().datetime({ offset: true }).optional(),
     data: z.object({
         completeClientName: z.string(),
         completeCompanyName: z.string().optional(),
@@ -23,7 +25,9 @@ export const updateProposalPerDayRequestParams = z.object({
         email: optionalProposalEmail,
         totalAmountInput: z.string(),
         userId: z.string().optional(),
-        serviceIds: z.array(z.string()),
+        serviceIds: z.array(z.string()).optional(),
+        serviceMenus: serviceMenusSchema.optional(),
+        serviceGalleries: serviceGalleriesSchema.optional(),
         serviceHours: z.array(z.object({
             serviceId: z.string(),
             hours: z.number().int().min(0).max(8760),

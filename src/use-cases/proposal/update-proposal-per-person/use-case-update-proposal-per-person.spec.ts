@@ -651,4 +651,44 @@ describe("UpdateProposalPerPersonUseCase", () => {
             expect(proposalRepository.update).not.toHaveBeenCalled();
         });
     });
+
+    it("preserva a composição e o subtotal gravados ao editar pessoa com a seleção", async () => {
+        const serviceId = "buffet";
+        const menu = [{ name: "Entradas", items: [{ name: "Mini quiche" }] }];
+        const updatedAt = new Date("2026-01-03T13:00:00.000Z");
+        proposalRepository.getById.mockResolvedValue({
+            id: "proposal-1", venueId: "venue-1", updatedAt,
+            proposalServices: [{
+                serviceId, pricingType: "PER_PERSON", unitPrice: 145, quantity: 80, halfQuantity: 8,
+                courtesyQuantity: 2, manualAttendance: false, amount: 10730, negotiatedPrice: true, menu,
+            }],
+        });
+        serviceRepository.listForQuote.mockResolvedValue([{ id: serviceId, venueId: "venue-1", price: 180, pricingType: "PER_PERSON" }]);
+        venueRepository.getById.mockResolvedValue({
+            id: "venue-1", pricingModel: "PER_PERSON", pricePerPerson: 100, minimumPrice: null, seasonalFee: [],
+        });
+        const { authorizer } = courtesyAuthorizer(
+            { id: "venue-1", organizationId: "org-1" },
+            "EDIT_VENUE_PROPOSALS",
+        );
+        const withAuthorizer = new UpdateProposalPerPersonUseCase(
+            { getById: vi.fn() } as never,
+            venueRepository as never,
+            serviceRepository as never,
+            { create: vi.fn() } as never,
+            proposalRepository as never,
+            goalRepository as never,
+            authorizer,
+        );
+        await withAuthorizer.execute({
+            proposalId: "proposal-1", expectedUpdatedAt: updatedAt.toISOString(),
+            data: { ...baseData, serviceIds: [serviceId], guestNumber: "80" },
+        }, OWNER_ID);
+        expect(proposalRepository.update).toHaveBeenCalledWith(expect.objectContaining({
+            expectedUpdatedAt: updatedAt,
+            data: expect.objectContaining({
+                serviceLines: [expect.objectContaining({ serviceId, menu, amount: 10730, unitPrice: 145 })],
+            }),
+        }));
+    });
 });

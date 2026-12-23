@@ -61,4 +61,21 @@ describe("leitura pública das artes", () => {
         expect(mock.send).toHaveBeenCalledWith(Buffer.from([12]));
         expect(mock.setHeader).toHaveBeenCalledWith("Cache-Control", "no-store");
     });
+
+    it("não serve arte de outro espaço", async () => {
+        const { mock, res } = response();
+        db.serviceArtwork.findFirst.mockResolvedValue(null);
+        await readServiceArtwork("outro-espaco", id, undefined, undefined, res);
+        expect(db.serviceArtwork.findFirst).toHaveBeenCalledWith({ where: { id, venueId: "venue" } });
+        expect(mock.status).toHaveBeenCalledWith(404);
+        expect(send).not.toHaveBeenCalled();
+    });
+
+    it("serve a foto pública do catálogo vinculada ao espaço", async () => {
+        const { mock, res } = response();
+        db.service.findMany.mockResolvedValue([{ gallery: [visible] }]);
+        await readServiceArtwork("slug-do-espaco", id, undefined, undefined, res);
+        expect(mock.send).toHaveBeenCalledWith(Buffer.from([12]));
+        expect(send).toHaveBeenCalled();
+    });
 });

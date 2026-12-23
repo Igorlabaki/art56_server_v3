@@ -3,6 +3,7 @@ import { assertPhotoBelongsToVenue, VenuePhotoRef } from "../../../functions/ven
 import { CreateServiceRequestParams } from "../../../zod/services/create-service-params-schema"
 import { ServiceRepositoryInterface } from "../../../repositories/interface/service-repository-interface"
 import { ServiceAuthorizer } from "../service-authorizer"
+import { catalogServiceVersion } from "../../../functions/service-catalog-version";
 
 class CreateServiceUseCase {
     constructor(
@@ -35,7 +36,8 @@ class CreateServiceUseCase {
             success: true,
             message: "Servico foi registrado com sucesso",
             data: {
-                ...newService
+                ...newService,
+                version: catalogServiceVersion(newService),
             },
             count: 1,
             type: "Service"

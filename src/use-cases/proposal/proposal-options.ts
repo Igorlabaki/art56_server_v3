@@ -20,6 +20,7 @@ import prisma from "../../services/prisma-client";
 import { protectClosedCommission } from "../partners/protect";
 import { quoteProposalBodySchema } from "../../zod/proposal/quote-proposal-schema";
 import { serviceGallerySchema, serviceMenuSchema } from "../../zod/services/service-menu-schema";
+import { identifyMenu, proposalServiceComposition, publicServiceComposition, readGallery, readMenu } from "../../functions/service-menu";
 import { serviceGalleriesSchema } from "../../zod/proposal/service-composition-schema";
 import { updateProposalPerPersonRequestParams } from "../../zod/proposal/update-proposal-per-person-params-schema";
 import { EDIT_PROPOSAL_DENIAL, ProposalQuoteAuthorizer } from "./proposal-quote-authorizer";
@@ -154,7 +155,8 @@ const publicOption = ({ input, startDate, endDate, quote, discountPercent, disco
     discountPercent,
     totalAmount,
     services: services.map(({ serviceId, name, pricingType, unitPrice, quantity, courtesyQuantity, halfQuantity, manualAttendance, amount, imageUrl, description, menu, addOns, gallery }) => ({
-        serviceId, name, pricingType, unitPrice, quantity, courtesyQuantity, halfQuantity, manualAttendance, amount, imageUrl, description, menu, addOns, gallery,
+        serviceId, name, pricingType, unitPrice, quantity, courtesyQuantity, halfQuantity, manualAttendance, amount, imageUrl, description, addOns,
+        ...publicServiceComposition(menu, gallery),
     })),
 });
 
@@ -320,7 +322,7 @@ async function snapshotOptions(proposal: Proposal, inputs: OptionInput[], userId
             if (!(endDate > startDate)) throw new HttpBadRequestError("Confira o início e o fim do evento.");
             if (valid.data.serviceGalleries) {
                 const repository = new PrismaServiceRepository(prisma);
-                for (const gallery of Object.values(valid.data.serviceGalleries)) await repository.assertGallery(proposal.venueId, gallery);
+                for (const gallery of Object.values(valid.data.serviceGalleries)) await repository.validateGallery(proposal.venueId, gallery, proposal.id);
             }
             field = input.manualSubtotalCents === undefined ? "serviceIds" : "manualSubtotalCents";
             const { data: quote } = await quoteUseCase.execute({
@@ -330,15 +332,14 @@ async function snapshotOptions(proposal: Proposal, inputs: OptionInput[], userId
             const discount = applyProposalDiscount(quote.totalAmount, discountPercentValue(input.discountPercent));
             const services = (quote.serviceLines ?? []).map((line) => {
                 const service = catalogById.get(line.serviceId);
-                const menu = serviceMenuSchema.safeParse(valid.data.serviceMenus?.[line.serviceId] ?? service?.menu);
-                const gallery = serviceGallerySchema.safeParse(valid.data.serviceGalleries?.[line.serviceId] ?? service?.gallery);
                 return {
                     ...line,
                     name: service?.name ?? "Serviço",
                     imageUrl: service?.imageUrl,
                     description: service?.description,
-                    ...(menu.success ? { menu: menu.data } : {}),
-                    ...(gallery.success ? { gallery: gallery.data.filter((entry) => entry.isPublic) } : {}),
+                    ...proposalServiceComposition(
+                        undefined, service, valid.data.serviceMenus?.[line.serviceId], valid.data.serviceGalleries?.[line.serviceId], false,
+                    ),
                 };
             });
             snapshots.push({ input: valid.data, startDate: startDate.toISOString(), endDate: endDate.toISOString(), quote, services, ...discount });
@@ -380,6 +381,34 @@ export async function readProposalOptionEditor(id: string, userId?: string) {
 export async function writeProposalOptionEditor(id: string, userId: string | undefined, request: z.infer<typeof saveProposalOptions>) {
     const proposal = await editableProposal(id, userId);
     if (proposal.type === "BARTER") throw new HttpBadRequestError("Permutas usam orçamento de opção única.");
+    const previous = options.safeParse(proposal.optionSet?.draft);
+    const previousById = new Map(previous.success ? previous.data.map((entry) => [entry.id, entry]) : []);
+    const needsCatalog = new Set(request.options.flatMap((option) => option.serviceIds.filter((serviceId) => {
+        const saved = previousById.get(option.id);
+        return (option.serviceMenus?.[serviceId] ?? saved?.serviceMenus?.[serviceId]) === undefined ||
+            (option.serviceGalleries?.[serviceId] ?? saved?.serviceGalleries?.[serviceId]) === undefined;
+    })));
+    const sources = needsCatalog.size ? await prisma.service.findMany({
+        where: { venueId: proposal.venueId, id: { in: [...needsCatalog] } },
+        select: { id: true, menu: true, gallery: true },
+    }) : [];
+    const byId = new Map(sources.map((service) => [service.id, service]));
+    request = {
+        ...request,
+        options: request.options.map((option) => {
+            if (!option.serviceIds.length) return option;
+            const saved = previousById.get(option.id);
+            const serviceMenus = Object.fromEntries(option.serviceIds.map((serviceId) => [
+                serviceId, identifyMenu(option.serviceMenus?.[serviceId] ?? saved?.serviceMenus?.[serviceId] ??
+                    readMenu(byId.get(serviceId)?.menu) ?? []),
+            ]));
+            const serviceGalleries = Object.fromEntries(option.serviceIds.map((serviceId) => [
+                serviceId, option.serviceGalleries?.[serviceId] ?? saved?.serviceGalleries?.[serviceId] ??
+                    readGallery(byId.get(serviceId)?.gallery) ?? [],
+            ]));
+            return { ...option, serviceMenus, serviceGalleries };
+        }),
+    };
     // Legacy panels expect a preview when saving. The new panel can explicitly save without pricing.
     const { snapshots, issues } = request.publish || request.review !== false
         ? await snapshotOptions(proposal, request.options, userId)
@@ -405,6 +434,12 @@ export async function writeProposalOptionEditor(id: string, userId: string | und
         if ((state?.draftRevision ?? 0) !== request.revision) conflict("Outro editor atualizou o rascunho. Recarregue a página.");
         if (request.publish && state?.selectedOptionId && !request.reopen) {
             conflict("Já existe uma escolha. Confirme a reabertura antes de publicar.");
+        }
+        const files = new PrismaServiceRepository(prisma);
+        for (const option of request.options) {
+            for (const gallery of Object.values(option.serviceGalleries ?? {})) {
+                await files.assertGallery(proposal.venueId, gallery, id, tx);
+            }
         }
         const publication = request.publish ? {
             published: JSON.parse(JSON.stringify(snapshots)) as Prisma.InputJsonValue,
@@ -492,7 +527,10 @@ export async function readPublicProposalOptions(reference: string) {
                 totalAmount: revised.totalAmount,
                 discountAmount: revised.discountAmount,
                 discountPercent: revised.discountPercent,
-                services: revised.serviceLines.map((line) => ({ ...line, name: line.serviceName })),
+                services: revised.serviceLines.map((line) => {
+                    const source = accepted.services.find((service) => service.serviceId === line.serviceId);
+                    return { ...line, name: line.serviceName, imageUrl: source?.imageUrl, description: source?.description };
+                }),
             } : accepted);
         }),
     };
