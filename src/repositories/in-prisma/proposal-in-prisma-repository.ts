@@ -1,6 +1,6 @@
 import { Prisma, PrismaClient, Proposal } from "@prisma/client"
 import { reconcilePendingReview } from "../../use-cases/event-reviews/workflow";
-import { AdsReportProposalRow, EventOriginReportRow, EventProfileReportRow, LeadTimeReportRow, ListProposalDbQuery, ProposalListDailyBucket, ProposalListRow, ProposalReferralRead, ProposalWindowQuery, ReportProposalWhere, ServiceAdherenceReportRow, VisitStudyComparisonQuery, VisitStudyComparisonRow, VisitStudyLinkedQuery, VisitStudyLinkedRow } from "../interface/proposal-repository-interface";
+import { AdsReportProposalRow, CommercialAnalysisReportRow, EventOriginReportRow, EventProfileReportRow, LeadTimeReportRow, ListProposalDbQuery, ProposalListDailyBucket, ProposalListRow, ProposalReferralRead, ProposalWindowQuery, ReportProposalWhere, ServiceAdherenceReportRow, SimulatorBaselineProposalRow, VisitStudyComparisonQuery, VisitStudyComparisonRow, VisitStudyLinkedQuery, VisitStudyLinkedRow } from "../interface/proposal-repository-interface";
 import { UpdateProposalInDbParam } from "../../zod/proposal/update-proposal-in-db-params-schema";
 import { CreateProposalInDbParams, ImageChoiceUpdate, MonthlyRevenueAnalysisParams, MonthProposalDataCount, ProposalAttributionInput, ProposalPresentationRecord, ProposalRepositoryInterface, ProposalWithRelations, TrafegoCountResponse, TrafficSourceTypes, UpdateProposalServices, VenueImagesForChoice, VenueImagesForReorder } from "../interface/proposal-repository-interface"
 import { GetTrafficCountVenueDbSchema } from "../../zod/venue/get-venue-traffic-count-db-schema";
@@ -980,6 +980,49 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
     return await this.prisma.proposal.findMany({
       where,
       select: { createdAt: true, trafficSource: true, approved: true, totalAmount: true },
+    });
+  }
+
+  async simulatorBaselineRows(venueId: string, range: { gte: Date; lt: Date }): Promise<SimulatorBaselineProposalRow[]> {
+    return await this.prisma.proposal.findMany({
+      where: { venueId, startDate: { gte: range.gte, lt: range.lt } },
+      select: { startDate: true, approved: true, totalAmount: true, basePrice: true },
+    });
+  }
+
+  async commercialAnalysisRows(venueId: string, year: number): Promise<CommercialAnalysisReportRow[]> {
+    const previous = reportYearRange(year - 1);
+    const current = reportYearRange(year);
+    const dayMs = 24 * 60 * 60 * 1000;
+    return await this.prisma.proposal.findMany({
+      where: {
+        venueId,
+        OR: [
+          { startDate: { gte: previous.gte, lt: current.lt } },
+          { createdAt: { gte: new Date(previous.gte.getTime() - dayMs), lt: new Date(current.lt.getTime() + dayMs) } },
+        ],
+      },
+      select: {
+        startDate: true,
+        endDate: true,
+        createdAt: true,
+        approved: true,
+        totalAmount: true,
+        basePrice: true,
+        guestNumber: true,
+        eventCategory: true,
+        trafficSource: true,
+        discountPercent: true,
+        discountAmount: true,
+        type: true,
+        proposalServices: {
+          select: {
+            serviceId: true,
+            amount: true,
+            service: { select: { name: true, rpaRequired: true, rpaMinPeople: true } },
+          },
+        },
+      },
     });
   }
 

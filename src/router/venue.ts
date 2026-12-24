@@ -22,6 +22,8 @@ import { getEventProfileReportFactory } from "../use-cases/venue/reports/event-p
 import { getEventOriginReportFactory } from "../use-cases/venue/reports/event-origin/factory-get-event-origin-report";
 import { getVisitStudyReportFactory } from "../use-cases/venue/reports/visit-study/factory-get-visit-study-report";
 import { getAdsReportFactory } from "../use-cases/venue/reports/ads/factory-get-ads-report";
+import { getCommercialAnalysisReportFactory } from "../use-cases/venue/reports/commercial-analysis/factory-get-commercial-analysis-report";
+import { getSimulatorBaselineReportFactory } from "../use-cases/venue/reports/simulator-baseline/factory-get-simulator-baseline-report";
 import { getTeamReport, getTeamUserDates } from "../use-cases/venue/reports/team/team-report-controller";
 import { getVenuePresentationFactory } from "../use-cases/venue/get-venue-presentation/factory-get-venue-presentation";
 import { createVenueLinkFactory, getVenueLinkEditorFactory, getVenueLinksFactory, hideVenueLinkFactory, orderVenueLinksFactory, saveVenueLinksFactory, setVenueLinkVisibleFactory } from "../use-cases/venue/venue-links/factory-venue-links";
@@ -254,6 +256,12 @@ venueRoutes.get("/reports/visits", ensureAuthenticate, async (req, res) => {
 });
 venueRoutes.get("/reports/ads", ensureAuthenticate, async (req, res) => {
     await getAdsReportFactory().handle(req as unknown as AuthenticatedRequest, res);
+});
+venueRoutes.get("/reports/commercial-analysis", ensureAuthenticate, async (req, res) => {
+    await getCommercialAnalysisReportFactory().handle(req as unknown as AuthenticatedRequest, res);
+});
+venueRoutes.get("/reports/simulator-baseline", ensureAuthenticate, async (req, res) => {
+    await getSimulatorBaselineReportFactory().handle(req as unknown as AuthenticatedRequest, res);
 });
 venueRoutes.get("/reports/team", ensureAuthenticate, getTeamReport);
 venueRoutes.get("/reports/team/user-dates", ensureAuthenticate, getTeamUserDates);

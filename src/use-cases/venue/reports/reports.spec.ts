@@ -14,6 +14,8 @@ import { GetOccupancyReportUseCase } from "./occupancy/use-case-get-occupancy-re
 import { ReportAuthorizer } from "./report-authorizer";
 import { GetServiceAdherenceReportUseCase } from "./service-adherence/use-case-get-service-adherence-report";
 import { GetAdsReportUseCase } from "./ads/use-case-get-ads-report";
+import { GetCommercialAnalysisReportUseCase } from "./commercial-analysis/use-case-get-commercial-analysis-report";
+import { getCommercialAnalysisReportFactory } from "./commercial-analysis/factory-get-commercial-analysis-report";
 import { leadTimeWhere } from "./report-query";
 
 const venue = { id: "venue-a", organizationId: "org-1", maxGuest: 100, openingHour: "08:00", closingHour: "22:00" };
@@ -57,6 +59,41 @@ function fakeProposals() {
                 { city: "  Sao Paulo  ", state: "SP", neighborhood: "Centro" },
                 { city: "sao paulo", state: "sp", neighborhood: "centro" },
                 { city: "  ", state: "SP", neighborhood: "Centro" },
+            ];
+        },
+        commercialAnalysisRows: async (venueId: string, year: number) => {
+            calls.push({ method: "commercialAnalysisRows", where: { venueId, startDate: { gte: new Date(`${year}-01-01T00:00:00Z`), lt: new Date(`${year + 1}-01-01T00:00:00Z`) } } });
+            return [
+                {
+                    startDate: new Date("2026-03-08T10:00:00Z"),
+                    endDate: new Date("2026-03-08T16:00:00Z"),
+                    createdAt: new Date("2026-02-01T12:00:00-03:00"),
+                    approved: true,
+                    totalAmount: 2000,
+                    basePrice: 1600,
+                    guestNumber: 40,
+                    eventCategory: "BIRTHDAY" as const,
+                    trafficSource: "INSTAGRAM" as const,
+                    discountPercent: 0,
+                    discountAmount: 0,
+                    type: "EVENT",
+                    proposalServices: [],
+                },
+                {
+                    startDate: new Date("2026-04-02T10:00:00Z"),
+                    endDate: new Date("2026-04-02T16:00:00Z"),
+                    createdAt: new Date("2026-03-01T12:00:00-03:00"),
+                    approved: false,
+                    totalAmount: 9000,
+                    basePrice: 8000,
+                    guestNumber: 80,
+                    eventCategory: "WEDDING" as const,
+                    trafficSource: "GOOGLE" as const,
+                    discountPercent: 0,
+                    discountAmount: 0,
+                    type: "EVENT",
+                    proposalServices: [],
+                },
             ];
         },
     };
@@ -107,6 +144,7 @@ describe("relatorios agregados do espaco", () => {
         await expect(new GetServiceAdherenceReportUseCase(proposals, denied).execute("user-1", params)).rejects.toBeInstanceOf(HttpForbiddenError);
         await expect(new GetEventProfileReportUseCase(proposals, denied).execute("user-1", params)).rejects.toBeInstanceOf(HttpForbiddenError);
         await expect(new GetEventOriginReportUseCase(proposals, denied).execute("user-1", params)).rejects.toBeInstanceOf(HttpForbiddenError);
+        await expect(new GetCommercialAnalysisReportUseCase(proposals, denied).execute("user-1", params)).rejects.toBeInstanceOf(HttpForbiddenError);
         expect(proposals.calls).toEqual([]);
         expect(dateEvents.calls).toEqual([]);
     });
@@ -206,7 +244,7 @@ describe("relatorios agregados do espaco", () => {
         const stack = (venueRoutes as unknown as {
             stack: { match: (path: string) => boolean; route?: { path: string; methods: Record<string, boolean>; stack: { name: string }[] } }[];
         }).stack;
-        for (const name of ["occupancy", "lead-time", "service-adherence", "event-profile", "event-origin", "visits", "ads", "team", "team/user-dates"]) {
+        for (const name of ["occupancy", "lead-time", "service-adherence", "event-profile", "event-origin", "visits", "ads", "commercial-analysis", "simulator-baseline", "team", "team/user-dates"]) {
             const path = `/reports/${name}`;
             const first = stack.find((layer) => layer.route?.methods.get && layer.match(path));
             expect(first?.route?.path).toBe(path);
@@ -233,6 +271,23 @@ describe("relatorios agregados do espaco", () => {
         });
         expect(Object.keys(response.data).sort()).toEqual(["cities", "events", "neighborhoods", "states", "year"]);
         expect(getEventOriginReportFactory()).toBeInstanceOf(ReportController);
+    });
+
+    it("análise comercial recusa sem ler, devolve o envelope e recorta o mês", async () => {
+        const proposals = fakeProposals();
+        const granted = authorizer(true);
+        const year = await new GetCommercialAnalysisReportUseCase(proposals, granted)
+            .execute("user-1", { venueId: "venue-a", year: 2026 });
+        const march = await new GetCommercialAnalysisReportUseCase(proposals, granted)
+            .execute("user-1", { venueId: "venue-a", year: 2026, month: 3 });
+
+        expect(year).toMatchObject({ success: true, message: "Sucesso", count: 1, type: "CommercialAnalysisReport" });
+        expect(year.data.summary.proposals).toBe(2);
+        expect(march.data.month).toBe(3);
+        expect(march.data.summary.proposals).toBe(1);
+        expect(march.data.summary.contractedRevenue).toBe(2000);
+        expect(JSON.stringify(march)).not.toMatch(/completeClientName|email|whatsapp|organizationId/);
+        expect(getCommercialAnalysisReportFactory()).toBeInstanceOf(ReportController);
     });
 
     it("eventOriginRows seleciona so cidade, estado e bairro", async () => {

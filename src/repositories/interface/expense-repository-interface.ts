@@ -15,4 +15,12 @@ export interface ExpenseRepositoryInterface {
   getByName: (params: {venueId:string, name: string}) => Promise<Expense | null>
   analyze :(params: AnalysisExpenseRequestParamSchema) => Promise<Expense[]  | null>
   advertisingRows: (venueId: string) => Promise<AdsExpenseRow[]>
+  simulatorExpenseRows: (venueId: string) => Promise<SimulatorExpenseReportRow[]>
+}
+
+export interface SimulatorExpenseReportRow {
+  type: import("@prisma/client").ExpenseType;
+  amount: number;
+  recurring: boolean;
+  paymentDate: Date | null;
 }

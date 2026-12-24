@@ -314,6 +314,33 @@ export interface AdsReportProposalRow {
   totalAmount: number;
 }
 
+export interface SimulatorBaselineProposalRow {
+  startDate: Date;
+  approved: boolean;
+  totalAmount: number;
+  basePrice: number;
+}
+
+export interface CommercialAnalysisReportRow {
+  startDate: Date;
+  endDate: Date;
+  createdAt: Date;
+  approved: boolean;
+  totalAmount: number;
+  basePrice: number;
+  guestNumber: number;
+  eventCategory: EventCategory | null;
+  trafficSource: TrafficSource;
+  discountPercent: number;
+  discountAmount: number;
+  type: string;
+  proposalServices: {
+    serviceId: string;
+    amount: number | null;
+    service: { name: string; rpaRequired: boolean; rpaMinPeople: number | null };
+  }[];
+}
+
 export type ProposalAttributionInput = Pick<CreateProposalInDbParams,
   "venueId" | "referralCode" | "linkTreeReferralCode" | "submissionKey" | "attributionRequestHash">;
 
@@ -344,6 +371,8 @@ export interface ProposalRepositoryInterface {
   eventProfileRows: (where: ReportProposalWhere) => Promise<EventProfileReportRow[]>
   eventOriginRows: (where: ReportProposalWhere) => Promise<EventOriginReportRow[]>
   adsReportRows: (where: ReportProposalWhere) => Promise<AdsReportProposalRow[]>
+  commercialAnalysisRows: (venueId: string, year: number) => Promise<CommercialAnalysisReportRow[]>
+  simulatorBaselineRows: (venueId: string, range: { gte: Date; lt: Date }) => Promise<SimulatorBaselineProposalRow[]>
   visitStudyLinked: (query: VisitStudyLinkedQuery) => Promise<VisitStudyLinkedRow[]>
   visitStudyComparison: (query: VisitStudyComparisonQuery) => Promise<VisitStudyComparisonRow[]>
 }

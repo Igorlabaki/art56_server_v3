@@ -8,6 +8,7 @@ import { ListExpenseRequestQuerySchema } from "../../zod/expense/list-expense-qu
 import { AnalysisExpenseRequestParamSchema } from "../../zod/expense/analysis-expense-param-schema"
 import { reportYearRange } from "../../functions/report-year-range"
 import { AdsExpenseRow } from "../../functions/report-ads"
+import { SimulatorExpenseReportRow } from "../interface/expense-repository-interface"
 import { auditRequestActorId, proposalAuditRequested } from "../../use-cases/venue-audit/proposal-audit"
 import { appendVenueAudit, type AuditChange } from "../../use-cases/venue-audit/store"
 
@@ -147,6 +148,13 @@ export class PrismaExpenseRepository implements ExpenseRepositoryInterface {
       return await this.prisma.expense.findMany({
         where: { venueId, category: "ADVERTISING" },
         select: { amount: true, type: true, recurring: true, paymentDate: true, createdAt: true, trafficSource: true },
+      })
+    }
+
+    async simulatorExpenseRows(venueId: string): Promise<SimulatorExpenseReportRow[]> {
+      return await this.prisma.expense.findMany({
+        where: { venueId },
+        select: { amount: true, type: true, recurring: true, paymentDate: true },
       })
     }
   }
