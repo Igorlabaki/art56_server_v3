@@ -6,7 +6,7 @@ import { consentRouter, pilotVenue } from "./consent";
 import cors from "cors";
 import { createRouter, Runtime } from "./http";
 import { auth0Verifier } from "./auth0";
-import { matchesPrivateGrant, privateScopes } from "./private-ar756";
+import { matchesPrivateGrant, privateScopes, privateConsentSeconds } from "./private-ar756";
 
 const id = z.string().min(1).max(191);
 const grantSchema = z.object({
@@ -108,7 +108,7 @@ export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter>
     ? required("TEST_SUBJECT").trim() : undefined;
   if (bridgeAuth.length < 32) throw new Error("Invalid bridge configuration");
   return {
-    supportedScopes: binding ? privateScopes : undefined,
+    supportedScopes: binding ? [...privateScopes, "offline_access"] : undefined,
     reader,
     issuer,
     resource,
@@ -145,7 +145,7 @@ export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter>
       const parsed = grantSchema.safeParse(JSON.parse(raw));
       if (!parsed.success) return null;
       const g = parsed.data;
-      if (binding && (!matchesPrivateGrant(binding, g) || g.expiresAt > Date.now()/1000 + 3600 ||
+      if (binding && (!matchesPrivateGrant(binding, g) || g.expiresAt > Date.now()/1000 + privateConsentSeconds ||
         g.scopes.some(scope => !privateScopes.includes(scope)) ||
         g.modes.some(mode => mode !== "analytics" && mode !== "finance"))) return null;
       if (previewSubject && (t.sub !== previewSubject || g.userId !== "mcp-fixture-user" ||

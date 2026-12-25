@@ -176,7 +176,7 @@ it("keeps the private branch closed until configured and pins all four identity 
   const link = {id:"link", accessRevision:1, permissions:rights.join(","),venue:{name:"AR756"}};
   vi.stubEnv("EVENTHUB_MCP_CONTROL_PIN", "wrong-credential");
   expect(() => runtime()).toThrow("Private deployment not configured");
-  expect(rt.supportedScopes).toEqual(scopes);
+  expect(rt.supportedScopes).toEqual([...scopes,"offline_access"]);
   mocks.membership.mockResolvedValue(link);
   const session = (await rt.authenticate("test"))!;
   const single = {
@@ -212,9 +212,9 @@ it("keeps the private branch closed until configured and pins all four identity 
   mocks.membership.mockResolvedValueOnce({...link,venue:{name:"other"}});
   expect(await rt.authenticate("test")).toBeNull();
   await expect(execute(reader(),session,"get_commercial_records",{})).rejects.toThrow("UNSUPPORTED");
-  const request = {...grant,consentUntil:3601};
+  const request = {...grant,consentUntil:2592001};
   expect(privateConsent(grant,request,1)).toBe(true);
-  for (const change of [{sub:"other"},{userId:"other"},{consentUntil:3602},
+  for (const change of [{sub:"other"},{userId:"other"},{consentUntil:2592002},{consentUntil:1},
     {scopes:["records:read"]},{modes:["records"]}]) {
     expect(privateConsent(grant,{...request,...change},1)).toBe(false);
   }

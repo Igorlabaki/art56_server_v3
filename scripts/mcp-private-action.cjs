@@ -16,7 +16,19 @@ async function bridge(e,step,body) {
 }
 exports.onExecutePostLogin = async (e,api) => {
   if (e.client.client_id !== client) return;
-  if (!matches(e) || !api.redirect.canRedirect() || e.request.query?.code_challenge_method !== "S256" ||
+  if (!matches(e)) return deny(api);
+  // A refresh must never pick up a later consent from the same account.
+  if (e.transaction?.protocol === "oauth2-refresh-token") {
+    const grant=e.refresh_token?.metadata?.eh_grant;
+    const until=Number(e.refresh_token?.metadata?.eh_until);
+    if (typeof grant!=="string" || !/^[0-9a-f-]{36}$/.test(grant) ||
+        !Number.isSafeInteger(until) || until<=Date.now()/1000) return deny(api);
+    api.refreshToken.setMetadata("eh_grant",grant);
+    api.refreshToken.setMetadata("eh_until",String(until));
+    api.accessToken.setCustomClaim(resource+"/grant_id",grant);
+    return;
+  }
+  if (!api.redirect.canRedirect() || e.request.query?.code_challenge_method !== "S256" ||
     !e.request.query?.code_challenge) return deny(api);
   const scopes=["context:read","commercial:read","finance:read"].filter(s=>e.transaction.requested_scopes?.includes(s));
   if (!scopes.length) return deny(api);
@@ -25,11 +37,13 @@ exports.onExecutePostLogin = async (e,api) => {
   if(scopes.includes("finance:read")) modes.push("finance");
   const now=Math.floor(Date.now()/1000);
   try {
+    const until=now+(e.transaction.requested_scopes.includes("offline_access")?2592000:3600);
     const {ticket,consentUrl}=await bridge(e,"start",{issuer,clientId:client,resource,
-      sub:e.user.user_id,userId:e.secrets.EVENTHUB_USER,scopes,modes,expiresAt:now+480,consentUntil:now+3600});
+      sub:e.user.user_id,userId:e.secrets.EVENTHUB_USER,scopes,modes,expiresAt:now+480,consentUntil:until});
     if(!/^[a-zA-Z0-9_-]{43}$/.test(ticket)||consentUrl!==new URL(resource).origin+"/mcp/consent#"+ticket)
       return deny(api);
     api.transaction.setMetadata("eh_ticket",ticket);
+    api.transaction.setMetadata("eh_until",String(until));
     api.redirect.sendUserTo(consentUrl);
   } catch {return deny(api)}
 };
@@ -39,6 +53,10 @@ exports.onContinuePostLogin = async(e,api)=>{
   try {
     const result=await bridge(e,"result",{ticket});
     if(result.action!=="allow" || result.sub!==e.user.user_id || !result.grant_id) return deny(api);
+    if(e.transaction.requested_scopes?.includes("offline_access")){
+      api.refreshToken.setMetadata("eh_grant",result.grant_id);
+      api.refreshToken.setMetadata("eh_until",e.transaction.metadata.eh_until);
+    }
     api.accessToken.setCustomClaim(resource+"/grant_id",result.grant_id);
   } catch {return deny(api)}
 };
