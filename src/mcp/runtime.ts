@@ -6,6 +6,7 @@ import { consentRouter, pilotVenue } from "./consent";
 import cors from "cors";
 import { createRouter, Runtime } from "./http";
 import { auth0Verifier } from "./auth0";
+import { matchesPrivateGrant, privateScopes } from "./private-ar756";
 
 const id = z.string().min(1).max(191);
 const grantSchema = z.object({
@@ -81,16 +82,32 @@ export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter>
   const store = policyStore(new PrismaClient({ datasourceUrl: policyUrl }), prefix,
     Number(process.env.EVENTHUB_MCP_MAX_CONCURRENT ?? "1"));
   const bridgeAuth = required("BRIDGE_TOKEN");
+  const privateBranch = process.env.VERCEL_GIT_COMMIT_REF === "mcp-ar756-private";
+  if (privateBranch && (process.env.VERCEL_ENV !== "preview" ||
+      process.env.EVENTHUB_MCP_OAUTH_PROVIDER !== "auth0" ||
+      process.env.EVENTHUB_MCP_PRIVATE_ENABLED !== "true" ||
+      new URL(resource).hostname !== process.env.VERCEL_BRANCH_URL ||
+      new URL(policyUrl).host === new URL(readerUrl).host)) {
+    throw new Error("Private deployment not configured");
+  }
+  const binding = privateBranch ? {
+    sub: id.parse(required("PRIVATE_SUBJECT").trim()),
+    userId: id.parse(required("PRIVATE_USER_ID").trim()),
+    venueId: id.parse(required("PRIVATE_VENUE_ID").trim()),
+    organizationId: id.parse(required("PRIVATE_ORG_ID").trim()),
+  } : undefined;
   const previewSubject = process.env.VERCEL_ENV === "preview" &&
     process.env.VERCEL_GIT_COMMIT_REF === "mcp-policy-state" &&
     resource === "https://art56-server-v3-git-mcp-policy-state-igorlabakis-projects.vercel.app/mcp/v1"
     ? required("TEST_SUBJECT").trim() : undefined;
   if (bridgeAuth.length < 32) throw new Error("Invalid bridge configuration");
   return {
+    supportedScopes: binding ? privateScopes : undefined,
     reader,
     issuer,
     resource,
     consent: consentRouter({
+      binding,
       previewSubject,
       reader,
       prefix,
@@ -121,6 +138,9 @@ export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter>
       const parsed = grantSchema.safeParse(JSON.parse(raw));
       if (!parsed.success) return null;
       const g = parsed.data;
+      if (binding && (!matchesPrivateGrant(binding, g) || g.expiresAt > Date.now()/1000 + 3600 ||
+        g.scopes.some(scope => !privateScopes.includes(scope)) ||
+        g.modes.some(mode => mode !== "analytics" && mode !== "finance"))) return null;
       if (previewSubject && (t.sub !== previewSubject || g.userId !== "mcp-fixture-user" ||
           !pilotVenue(g.venueId, g.organizationId))) return null;
       if (
@@ -135,18 +155,25 @@ export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter>
       const membership = await reader.userVenuePermission.findFirst({
         where: {
           venueId: g.venueId,
-          venue: { organizationId: g.organizationId, organization: { id: g.organizationId } },
-          userOrganization: { organizationId: g.organizationId, userId: g.userId, user: { id: g.userId } },
+          venue: { organizationId: g.organizationId, organization: { id: g.organizationId },
+            ...(binding ? { name: "AR756" } : {}) },
+          userOrganization: { organizationId: g.organizationId, userId: g.userId,
+            user: { id: g.userId, ...(binding ? { emailConfirmed: true } : {}) } },
         },
         select: { id: true, accessRevision: true, permissions: true, venue: { select: { name: true } } },
       });
-      if (!membership) return null;
+      if (!membership || (binding && membership.venue.name !== "AR756")) return null;
       const rights = membership.permissions
         .split(",")
         .map((x) => x.trim())
-        .filter((x) => g.rights.includes(x))
+        .filter((x) => g.rights.includes(x) && (!binding || [
+          "USE_MCP", "VIEW_VENUE_INFO", "VIEW_VENUE_ANALYSIS", "VIEW_MCP_FINANCE",
+          "VIEW_PROPOSAL_PAYMENTS", "EDIT_PROPOSAL_PAYMENTS",
+        ].includes(x)))
         .sort();
+      if (binding && !rights.includes("USE_MCP")) return null;
       return {
+        privateAR756: !!binding,
         key,
         userId: g.userId,
         organizationId: g.organizationId,

@@ -6,6 +6,7 @@ import definitions from "./contracts.json";
 
 export type DB = Prisma.TransactionClient;
 export type Session = {
+  privateAR756?: boolean;
   userId: string;
   venueId: string;
   organizationId: string;
@@ -124,9 +125,14 @@ export const tools: Record<string, [string, string[], string[], string?]> = {
 export const canQuote = (s: Session) =>
   s.modes.includes("quote") &&
   (s.rights.includes("VIEW_VENUE_PROPOSALS") || s.rights.includes("EDIT_VENUE_INFO"));
+const privateTools = new Set([
+  "get_data_capabilities", "get_metric_definitions", "get_business_context",
+  "get_commercial_analytics", "get_financial_summary",
+]);
 export function allowed(s: Session) {
   return Object.keys(tools)
     .filter((n) => {
+      if (s.privateAR756 && !privateTools.has(n)) return false;
       const [, scopes, rights, mode] = tools[n];
       return (
         has(s, "USE_MCP", ...rights) &&

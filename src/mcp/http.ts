@@ -8,6 +8,7 @@ import { execute, errorResult } from "./read";
 const { Server, createMcpHandler } = require("@modelcontextprotocol/server");
 const { originValidation } = require("@modelcontextprotocol/node");
 export interface Runtime {
+  supportedScopes?: string[];
   cache?: ReturnType<typeof import("./cache").cacheReader>;
   resource: string;
   issuer: string;
@@ -39,7 +40,7 @@ export function createRouter(rt: Runtime) {
       resource: rt.resource,
       authorization_servers: [rt.issuer],
       bearer_methods_supported: ["header"],
-      scopes_supported: [...new Set(Object.values(tools).flatMap((t) => t[1]))],
+      scopes_supported: rt.supportedScopes ?? [...new Set(Object.values(tools).flatMap((t) => t[1]))],
     });
   });
   router.all(

@@ -6,6 +6,7 @@ import { z } from "zod";
 import { ensureAuthenticate } from "../middleware/ensureAuthenticate";
 import type { AuthenticatedRequest } from "../types/authenticated-request";
 import { tools } from "./policy";
+import { PrivateBinding, privateConsent } from "./private-ar756";
 
 // Preview allowlist is an additional restriction, never a substitute for membership.
 export function pilotVenue(venueId: string, organizationId: string) {
@@ -32,6 +33,7 @@ const choice = z
   .object({ ticket, venueId: id.optional(), action: z.enum(["preview", "allow", "cancel", "revoke"]) })
   .strict();
 type Ports = {
+  binding?: PrivateBinding;
   previewSubject?: string;
   reader: PrismaClient;
   prefix: string;
@@ -45,6 +47,7 @@ type Ports = {
 };
 // Only a trusted IdP bridge may create pending tickets. Browser cannot choose subject or scopes.
 export function consentRouter({
+  binding,
   previewSubject,
   reader,
   prefix,
@@ -56,6 +59,7 @@ export function consentRouter({
   panel,
   bridgeAuth,
 }: Ports) {
+  if (binding && previewSubject) throw new Error("Conflicting MCP identities");
   const router = express.Router();
   // Server-to-server handoff. The IdP owns login, PKCE, exact redirects and refresh rotation.
   router.post("/mcp/bridge/:step", express.json({ limit: 4096 }), async (req, res) => {
@@ -69,6 +73,9 @@ export function consentRouter({
     try {
       if (req.params.step === "start") {
         const request = pending.parse(req.body);
+        if (binding && !privateConsent(binding, request, Math.floor(Date.now()/1000))) {
+          return void res.sendStatus(403);
+        }
         if (previewSubject && (request.sub !== previewSubject || request.userId !== "mcp-fixture-user" ||
           ![
             [["context:read"], []],
@@ -138,6 +145,7 @@ export function consentRouter({
       const now = Math.floor(Date.now() / 1000);
       if (
         userId !== request.userId ||
+        (binding && (!privateConsent(binding, request, now) || (venueId && venueId !== binding.venueId))) ||
         (previewSubject && request.sub !== previewSubject) ||
         request.issuer !== issuer ||
         request.resource !== resource ||
@@ -153,7 +161,11 @@ export function consentRouter({
       }
       const consentKey = prefix + "consent:" + digest(issuer, request.sub, clientId);
       const rows = await reader.userVenuePermission.findMany({
-        where: { userOrganization: { userId } },
+        where: binding ? {
+          venueId: binding.venueId,
+          venue: { organizationId: binding.organizationId, name: "AR756" },
+          userOrganization: { userId, organizationId: binding.organizationId, user: { emailConfirmed: true } },
+        } : { userOrganization: { userId } },
         select: {
           permissions: true,
           venue: { select: { id: true, name: true, organizationId: true } },
@@ -162,6 +174,8 @@ export function consentRouter({
       });
       const venues = rows.filter(
         (row) =>
+          (!binding || (row.venue.id === binding.venueId && row.venue.organizationId === binding.organizationId &&
+            row.venue.name === "AR756")) &&
           (!previewSubject || pilotVenue(row.venue.id, row.venue.organizationId)) &&
           row.venue.organizationId === row.userOrganization.organizationId &&
           row.permissions

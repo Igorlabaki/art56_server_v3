@@ -1,0 +1,23 @@
+export type PrivateBinding = {
+  sub: string;
+  userId: string;
+  organizationId: string;
+  venueId: string;
+};
+
+export const privateScopes = ["context:read", "commercial:read", "finance:read"];
+
+export function matchesPrivateGrant(binding: PrivateBinding, grant: PrivateBinding) {
+  return grant.sub === binding.sub && grant.userId === binding.userId &&
+    grant.organizationId === binding.organizationId && grant.venueId === binding.venueId;
+}
+
+export function privateConsent(binding: PrivateBinding, request: {
+  userId: string; sub: string; scopes: string[]; modes: string[]; consentUntil: number;
+}, now: number) {
+  return request.userId === binding.userId && request.sub === binding.sub &&
+    request.consentUntil > now && request.consentUntil <= now + 3600 &&
+    request.scopes.length > 0 && request.scopes.every(scope => privateScopes.includes(scope)) &&
+    request.modes.every(mode => (mode === "analytics" && request.scopes.includes("commercial:read")) ||
+      (mode === "finance" && request.scopes.includes("finance:read")));
+}

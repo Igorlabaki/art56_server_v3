@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runtime } from "./runtime";
 import { DB, allowed, sign } from "./policy";
 import { execute } from "./read";
+import { privateConsent } from "./private-ar756";
 
 // Only the external identity provider and persistence boundaries are replaced.
 const mocks = vi.hoisted(() => ({ token: vi.fn(), get: vi.fn(), membership: vi.fn() }));
@@ -148,4 +149,46 @@ it("limits the preview to A and B with current membership and excludes C", async
   mocks.get.mockResolvedValueOnce(JSON.stringify({...grant,sub:"another"}));
   expect(await rt.authenticate("test")).toBeNull();
   expect(mocks.membership).toHaveBeenCalledTimes(3);
+});
+
+it("keeps the private branch closed until configured and pins all four identity fields", async () => {
+  const { grant } = connect();
+  vi.stubEnv("VERCEL_ENV","preview");
+  vi.stubEnv("VERCEL_BRANCH_URL","api.example");
+  vi.stubEnv("VERCEL_GIT_COMMIT_REF","mcp-ar756-private");
+  vi.stubEnv("EVENTHUB_MCP_PRIVATE_ENABLED","false");
+  expect(() => runtime()).toThrow("Private deployment not configured");
+  vi.stubEnv("EVENTHUB_MCP_PRIVATE_ENABLED","true");
+  vi.stubEnv("EVENTHUB_MCP_POLICY_DATABASE_URL","mysql://policy@control.example/test");
+  vi.stubEnv("EVENTHUB_MCP_PRIVATE_SUBJECT",grant.sub);
+  vi.stubEnv("EVENTHUB_MCP_PRIVATE_USER_ID",grant.userId);
+  vi.stubEnv("EVENTHUB_MCP_PRIVATE_ORG_ID",grant.organizationId);
+  vi.stubEnv("EVENTHUB_MCP_PRIVATE_VENUE_ID",grant.venueId);
+  const rt = runtime();
+  const link = {id:"link", accessRevision:1, permissions:rights.join(","),venue:{name:"AR756"}};
+  expect(rt.supportedScopes).toEqual(scopes);
+  mocks.membership.mockResolvedValue(link);
+  const session = (await rt.authenticate("test"))!;
+  expect(allowed(session)).toEqual(["get_business_context","get_commercial_analytics",
+    "get_data_capabilities","get_financial_summary","get_metric_definitions"]);
+  expect(mocks.membership).toHaveBeenCalledWith(expect.objectContaining({
+    where:expect.objectContaining({userOrganization:expect.objectContaining({
+      user:expect.objectContaining({emailConfirmed:true}),
+    })}),
+  }));
+  for (const field of ["sub","userId","venueId","organizationId"]) {
+    mocks.get.mockResolvedValueOnce(JSON.stringify({...grant,[field]:"other"}));
+    expect(await rt.authenticate("test")).toBeNull();
+  }
+  mocks.membership.mockResolvedValueOnce({...link,permissions:"VIEW_VENUE_INFO"});
+  expect(await rt.authenticate("test")).toBeNull();
+  mocks.membership.mockResolvedValueOnce({...link,venue:{name:"other"}});
+  expect(await rt.authenticate("test")).toBeNull();
+  await expect(execute(reader(),session,"get_commercial_records",{})).rejects.toThrow("UNSUPPORTED");
+  const request = {...grant,consentUntil:3601};
+  expect(privateConsent(grant,request,1)).toBe(true);
+  for (const change of [{sub:"other"},{userId:"other"},{consentUntil:3602},
+    {scopes:["records:read"]},{modes:["records"]}]) {
+    expect(privateConsent(grant,{...request,...change},1)).toBe(false);
+  }
 });
