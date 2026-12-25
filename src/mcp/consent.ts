@@ -164,7 +164,7 @@ export function consentRouter({
         where: binding ? {
           venueId: binding.venueId,
           venue: { organizationId: binding.organizationId, name: "AR756" },
-          userOrganization: { userId, organizationId: binding.organizationId, user: { emailConfirmed: true } },
+          userOrganization: { userId, organizationId: binding.organizationId, user: { id: binding.userId } },
         } : { userOrganization: { userId } },
         select: {
           permissions: true,

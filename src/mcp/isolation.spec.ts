@@ -173,7 +173,7 @@ it("keeps the private branch closed until configured and pins all four identity 
     "get_data_capabilities","get_financial_summary","get_metric_definitions"]);
   expect(mocks.membership).toHaveBeenCalledWith(expect.objectContaining({
     where:expect.objectContaining({userOrganization:expect.objectContaining({
-      user:expect.objectContaining({emailConfirmed:true}),
+      user:{id:grant.userId}, userId:grant.userId, organizationId:grant.organizationId,
     })}),
   }));
   for (const field of ["sub","userId","venueId","organizationId"]) {

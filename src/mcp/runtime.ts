@@ -158,7 +158,7 @@ export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter>
           venue: { organizationId: g.organizationId, organization: { id: g.organizationId },
             ...(binding ? { name: "AR756" } : {}) },
           userOrganization: { organizationId: g.organizationId, userId: g.userId,
-            user: { id: g.userId, ...(binding ? { emailConfirmed: true } : {}) } },
+            user: { id: g.userId } },
         },
         select: { id: true, accessRevision: true, permissions: true, venue: { select: { name: true } } },
       });
