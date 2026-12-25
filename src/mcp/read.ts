@@ -1,3 +1,4 @@
+import {indicators} from "./indicators";
 import { randomUUID } from "node:crypto";
 import { EventCategory } from "@prisma/client";
 import {
@@ -10,7 +11,7 @@ import {
   ensure,
   Failure,
   period,
-  schemas,
+  schemas,privateSchemas,
   sign,
   tools,
   iso,
@@ -184,7 +185,8 @@ async function records(db: DB, s: Session, a: Args) {
 }
 export async function execute(db: DB, s: Session, name: string, input: unknown) {
   ensure(allowed(s).includes(name), "UNSUPPORTED");
-  ensure(schemas[name + "_in"].valid(input));
+  const catalog=s.privateAR756?privateSchemas:schemas;
+  ensure(catalog[name + "_in"].valid(input));
   const a = input as Args,
     stamp = new Date().toISOString();
   async function run() {
@@ -248,9 +250,9 @@ export async function execute(db: DB, s: Session, name: string, input: unknown) 
     cacheStatus: "bypass",
     freshnessSeconds: 0,
     expiresAt: null,
-    ...(await run()),
+    ...(a.version==="3.0"?{schemaVersion:a.version,metricDefinitionsVersion:a.version,...await indicators(db,s,name,a,stamp)}:await run()),
   };
-  ensure(schemas[name + "_out"].valid(out), "INVALID_OUTPUT");
+  ensure(catalog[name + "_out"].valid(out), "INVALID_OUTPUT");
   ensure(Buffer.byteLength(JSON.stringify(out)) <= 60000, "LIMIT");
   return out;
 }

@@ -1,3 +1,4 @@
+import {indicatorContracts,hints} from "./indicator-schemas";
 import Ajv from "ajv/dist/2020";
 import formats from "ajv-formats";
 import { createHmac } from "node:crypto";
@@ -19,6 +20,10 @@ export type Session = {
   modes: string[];
 };
 export type Args = {
+  version?:"3.0";
+  priceMode?:"panel"|"fixed";
+  priceRange?:{min?:number,max?:number,minExclusive?:boolean,maxExclusive?:boolean};
+  guestRange?:Args["priceRange"];
   year: number;
   month?: number;
   start: string;
@@ -146,10 +151,9 @@ export function allowed(s: Session) {
 }
 const ajv = new Ajv({ strict: false, ownProperties: true });
 formats(ajv);
-const defs: Record<string, object> = definitions;
-export const schemas = Object.fromEntries(
+function compile(defs:Record<string,object>, extendedOnly=false){return  Object.fromEntries(
   Object.keys(defs)
-    .filter((k) => /_(in|out)$/.test(k))
+    .filter((k) => /_(in|out)$/.test(k) && (!extendedOnly || !!hints[k.replace(/_(in|out)$/, "")]))
     .map((k) => {
       const deps: Record<string, object> = {};
       function collect(obj: object) {
@@ -165,12 +169,15 @@ export const schemas = Object.fromEntries(
       return [k, { schema, valid: ajv.compile(schema) }];
     }),
 );
+}
+export const schemas=compile(definitions), privateSchemas={...schemas,...compile(indicatorContracts(),true)};
 export function listTools(s: Session) {
+  const catalog=s.privateAR756?privateSchemas:schemas;
   return allowed(s).map((name) => ({
     name,
-    description: tools[name][0],
-    inputSchema: schemas[name + "_in"].schema,
-    outputSchema: schemas[name + "_out"].schema,
+    description: tools[name][0]+(s.privateAR756 && hints[name]?" "+hints[name]:""),
+    inputSchema: catalog[name + "_in"].schema,
+    outputSchema: catalog[name + "_out"].schema,
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }));
 }

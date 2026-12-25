@@ -17,6 +17,7 @@ export function cacheReader(store: Store) {
     input: unknown,
     load: () => Promise<Result>,
   ): Promise<Result> {
+    if ((input as {version?:string}|null)?.version==="3.0") return load();
     if (!eligible.includes(name) || !s.modes.includes("cache")) return load();
     ensure(schemas[name + "_in"].valid(input));
     const versionKey = "mcp:v2:revision:" + s.venueId;
