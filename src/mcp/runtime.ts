@@ -2,7 +2,7 @@ import { PrismaClient } from "@prisma/client";
 import { createHmac } from "node:crypto";
 import { z } from "zod";
 import { policyStore } from "./policy-store";
-import { consentRouter } from "./consent";
+import { consentRouter, pilotVenue } from "./consent";
 import cors from "cors";
 import { createRouter, Runtime } from "./http";
 import { auth0Verifier } from "./auth0";
@@ -122,7 +122,7 @@ export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter>
       if (!parsed.success) return null;
       const g = parsed.data;
       if (previewSubject && (t.sub !== previewSubject || g.userId !== "mcp-fixture-user" ||
-          g.venueId !== "mcp-fixture-venue" || g.organizationId !== "mcp-fixture-org")) return null;
+          !pilotVenue(g.venueId, g.organizationId))) return null;
       if (
         g.issuer !== issuer ||
         g.sub !== t.sub ||

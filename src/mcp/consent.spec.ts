@@ -28,6 +28,7 @@ it("consent binds identity, excludes unauthorized venues and consumes the ticket
       findMany: async () => [
         membership("public", "USE_MCP,VIEW_VENUE_INFO"),
         membership("restricted", "VIEW_VENUE_INFO"),
+        { ...membership("mismatched", "USE_MCP"), userOrganization: { organizationId: "other" } },
       ],
     },
   } as never;
@@ -76,6 +77,7 @@ it("consent binds identity, excludes unauthorized venues and consumes the ticket
     expect((await post("consent", { ticket, action: "preview" }, "wrong")).status).toBe(403);
     const preview = await (await post("consent", { ticket, action: "preview" })).json();
     expect(preview.venues).toEqual([{ id: "public", name: "public" }]);
+    expect((await post("consent", { ticket, action: "allow", venueId: "mismatched" })).status).toBe(403);
     expect((await post("consent", { ticket, action: "allow", venueId: "restricted" })).status).toBe(403);
     expect((await post("consent", { ticket, action: "allow", venueId: "public" })).status).toBe(200);
     expect((await post("consent", { ticket, action: "allow", venueId: "public" })).status).toBe(403);

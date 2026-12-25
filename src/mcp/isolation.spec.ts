@@ -1,0 +1,151 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { runtime } from "./runtime";
+import { DB, allowed, sign } from "./policy";
+import { execute } from "./read";
+
+// Only the external identity provider and persistence boundaries are replaced.
+const mocks = vi.hoisted(() => ({ token: vi.fn(), get: vi.fn(), membership: vi.fn() }));
+vi.mock("./auth0", () => ({ auth0Verifier: () => mocks.token }));
+vi.mock("./policy-store", () => ({ policyStore: () => ({ get: mocks.get }) }));
+vi.mock("../middleware/ensureAuthenticate", () => ({ ensureAuthenticate: vi.fn() }));
+vi.mock("@prisma/client", async (original) => ({
+  ...await original<typeof import("@prisma/client")>(),
+  PrismaClient: class { userVenuePermission = { findFirst: mocks.membership }; },
+}));
+
+const issuer = "https://login.example/", resource = "https://api.example/mcp/v1";
+const rights = ["USE_MCP","VIEW_VENUE_INFO","VIEW_VENUE_ANALYSIS","VIEW_MCP_FINANCE","VIEW_PROPOSAL_PAYMENTS"];
+const scopes = ["context:read","commercial:read","finance:read"];
+const venues = [
+  { id:"A", organizationId:"one", unit:1000, count:5 },
+  { id:"B", organizationId:"one", unit:3000, count:6 },
+  { id:"C", organizationId:"two", unit:7000, count:7 },
+];
+const date = new Date("2025-05-18T12:00:00Z");
+const sales = venues.flatMap(v => Array.from({length:v.count}, (_,i) => ({
+  id:v.id+i, venueId:v.id, approved:true, totalAmount:v.unit, amountPaid:v.unit/4,
+  startDate:date, guestNumber:50, trafficSource:"OTHER", eventCategory:"OTHER",
+})));
+const payments = sales.map(x => ({venueId:x.venueId, proposalId:x.id, paymentDate:date,
+  proposal:{venueId:x.venueId}, amount:x.amountPaid}));
+function reader(rows = payments) {
+  return {
+    venue:{findFirst:async ({where}: {where:{id:string; organizationId:string}}) => {
+      const v = venues.find(x => x.id === where.id && x.organizationId === where.organizationId);
+      return v && {name:"Casa "+v.id, maxGuest:100,hasOvernightStay:false};
+    }},
+    proposal:{findMany:async ({where}: {where:{venueId?:string}}) =>
+      sales.filter(x => !where.venueId || x.venueId === where.venueId)},
+    payment:{findMany:async ({where}: {where:{venueId?:string; proposalId?:{in:string[]}}}) =>
+      rows.filter(x => (!where.venueId || x.venueId === where.venueId) &&
+        (!where.proposalId || where.proposalId.in.includes(x.proposalId)))},
+  } as unknown as DB;
+}
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.stubEnv("VERCEL_ENV","test");
+  for(const [key,value] of Object.entries({
+    OAUTH_ISSUER:issuer, OAUTH_PROVIDER:"auth0", OAUTH_CLIENT_ID:"pilot", RESOURCE_URL:resource,
+    SIGNING_KEY:"a".repeat(40), BRIDGE_TOKEN:"b".repeat(40), PANEL_URL:"https://panel.example",
+    READER_DATABASE_URL:"mysql://reader@db.example/test", POLICY_DATABASE_URL:"mysql://policy@db.example/test",
+    ORIGINS:"https://chat.example", MAX_CONCURRENT:"1",
+  })) vi.stubEnv("EVENTHUB_MCP_"+key,value);
+});
+afterEach(() => {vi.unstubAllEnvs();});
+
+function connect(v=venues[0]) {
+  const exp = Math.floor(Date.now()/1000)+300;
+  const grant = { userId:"user", sub:"subject", venueId:v.id, organizationId:v.organizationId,
+    revision:"grant-"+v.id, issuer, clientId:"pilot", resource, scopes, rights, expiresAt:exp,
+    active:true, modes:["analytics","finance"] };
+  const token = {active:true, iss:issuer, sub:grant.sub, aud:resource, client_id:"pilot", exp,
+    scope:scopes.join(" "), grant_id:grant.revision, token_type:"Bearer", token_use:"access_token"};
+  mocks.token.mockResolvedValue(token);
+  mocks.get.mockImplementation(async () => JSON.stringify(grant));
+  mocks.membership.mockImplementation(async ({where}) => {
+    expect(where).toMatchObject({venueId:v.id, venue:{organizationId:v.organizationId},
+      userOrganization:{organizationId:v.organizationId,userId:"user"}});
+    return {id:"membership-"+v.id, accessRevision:1, permissions:rights.join(","), venue:{name:"Casa "+v.id}};
+  });
+  return {rt:runtime(), grant, token};
+}
+
+it.each(venues)("isolates profile, sales, receipts and balances for $id", async v => {
+  const {rt} = connect(v);
+  const session = (await rt.authenticate("test"))!;
+  const read = (name:string,args:object) => execute(reader(),session,"get_"+name,args);
+  const total = v.unit*v.count*100;
+  expect(await read("business_context",{})).toMatchObject({data:{identity:"Casa "+v.id}});
+  expect(await read("commercial_analytics",{year:2025})).toMatchObject({data:{current:{
+    summary:expect.arrayContaining([expect.objectContaining({key:"contractedRevenue",value:total})])}}});
+  for (const mode of ["flow","cohort"]) {
+    const expected = mode==="flow" ? {receivedCents:total/4} :
+      {contractedCents:total,appliedCents:total/4,outstandingCents:total*3/4};
+    expect(await read("financial_summary",{year:2025,mode})).toMatchObject({
+      data:{rows:expect.arrayContaining([expect.objectContaining({month:5,...expected})])}});
+  }
+  expect(allowed(session)).not.toContain("get_commercial_records");
+  for(const key of ["venueId","organizationId","userId"])
+    await expect(read("commercial_analytics",{year:2025,[key]:"other"})).rejects.toThrow("INVALID_ARGUMENT");
+});
+
+it("rejects a payment linked to a proposal in another venue in both reports",async()=>{
+  const session = (await connect().rt.authenticate("test"))!;
+  const db = reader([{...payments[0],proposal:{venueId:"B"}},...payments.slice(1)]);
+  for(const mode of ["flow","cohort"])
+    await expect(execute(db,session,"get_financial_summary",{year:2025,mode})).rejects.toThrow("NO_COVERAGE");
+});
+
+it("rechecks membership, consent revision, scopes and payment rights",async()=>{
+  const {rt,grant,token} = connect();
+  const auth = () => rt.authenticate("test");
+  const first = (await auth())!;
+  expect(allowed(first)).toContain("get_financial_summary");
+  mocks.membership.mockResolvedValueOnce(null);
+  expect(await auth()).toBeNull();
+  mocks.membership.mockResolvedValueOnce({id:"A",accessRevision:2,permissions:rights.slice(0,-1).join(","),venue:{name:"A"}});
+  expect(allowed((await auth())!)).not.toContain("get_financial_summary");
+  mocks.token.mockResolvedValueOnce({...token,scope:"context:read"});
+  expect(allowed((await auth())!)).toEqual(["get_business_context","get_data_capabilities","get_metric_definitions"]);
+  mocks.get.mockResolvedValueOnce(null);
+  expect(await auth()).toBeNull();
+  grant.venueId="B";
+  grant.revision="grant-B";
+  expect(await auth()).toBeNull();
+  const next = (await connect(venues[1]).rt.authenticate("test"))!;
+  expect(sign(first,"ref","1")).not.toEqual(sign(next,"ref","1"));
+});
+
+it("limits the preview to A and B with current membership and excludes C", async () => {
+  const url = "https://art56-server-v3-git-mcp-policy-state-igorlabakis-projects.vercel.app/mcp/v1";
+  const fixture = { ...venues[0], id:"mcp-fixture-venue", organizationId:"mcp-fixture-org" };
+  const { grant, token } = connect(fixture);
+  vi.stubEnv("VERCEL_ENV", "preview");
+  vi.stubEnv("VERCEL_GIT_COMMIT_REF", "mcp-policy-state");
+  vi.stubEnv("EVENTHUB_MCP_RESOURCE_URL", url);
+  vi.stubEnv("EVENTHUB_MCP_TEST_SUBJECT", token.sub);
+  grant.resource = token.aud = url;
+  grant.userId = "mcp-fixture-user";
+  mocks.membership.mockResolvedValue({
+    id:"link",accessRevision:1,permissions:rights.join(","),venue:{name:"Fixture"},
+  });
+  const rt = runtime();
+  expect(await rt.authenticate("test")).toMatchObject({venueId:fixture.id});
+  const second = {...grant,venueId:"mcp-fixture-venue-b",revision:"second"};
+  mocks.get.mockResolvedValueOnce(JSON.stringify(second));
+  expect(await rt.authenticate("test")).toBeNull();
+  mocks.get.mockResolvedValue(JSON.stringify(second));
+  mocks.token.mockResolvedValue({...token,grant_id:"second"});
+  expect(await rt.authenticate("test")).toMatchObject({venueId:second.venueId});
+  mocks.membership.mockResolvedValueOnce(null);
+  expect(await rt.authenticate("test")).toBeNull();
+  mocks.token.mockResolvedValue(token);
+  for (const change of [{venueId:"mcp-fixture-venue-c"}, {venueId:second.venueId,organizationId:"mcp-fixture-org-c"}, {organizationId:"two"}, {userId:"another"}]) {
+    mocks.get.mockResolvedValueOnce(JSON.stringify({...grant,...change}));
+    expect(await rt.authenticate("test")).toBeNull();
+  }
+  mocks.token.mockResolvedValueOnce({...token,sub:"another"});
+  mocks.get.mockResolvedValueOnce(JSON.stringify({...grant,sub:"another"}));
+  expect(await rt.authenticate("test")).toBeNull();
+  expect(mocks.membership).toHaveBeenCalledTimes(3);
+});

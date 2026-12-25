@@ -7,6 +7,12 @@ import { ensureAuthenticate } from "../middleware/ensureAuthenticate";
 import type { AuthenticatedRequest } from "../types/authenticated-request";
 import { tools } from "./policy";
 
+// Preview allowlist is an additional restriction, never a substitute for membership.
+export function pilotVenue(venueId: string, organizationId: string) {
+  return organizationId === "mcp-fixture-org" &&
+    (venueId === "mcp-fixture-venue" || venueId === "mcp-fixture-venue-b");
+}
+
 const ticket = z.string().regex(/^[a-zA-Z0-9_-]{32,128}$/);
 const id = z.string().min(1).max(191);
 const pending = z
@@ -132,7 +138,7 @@ export function consentRouter({
       const now = Math.floor(Date.now() / 1000);
       if (
         userId !== request.userId ||
-        (previewSubject && (request.sub !== previewSubject || (venueId && venueId !== "mcp-fixture-venue"))) ||
+        (previewSubject && request.sub !== previewSubject) ||
         request.issuer !== issuer ||
         request.resource !== resource ||
         request.clientId !== clientId ||
@@ -156,7 +162,7 @@ export function consentRouter({
       });
       const venues = rows.filter(
         (row) =>
-          (!previewSubject || row.venue.id === "mcp-fixture-venue") &&
+          (!previewSubject || pilotVenue(row.venue.id, row.venue.organizationId)) &&
           row.venue.organizationId === row.userOrganization.organizationId &&
           row.permissions
             .split(",")
