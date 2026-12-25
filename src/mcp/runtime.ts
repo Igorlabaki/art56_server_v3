@@ -81,12 +81,17 @@ export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter>
   const store = policyStore(new PrismaClient({ datasourceUrl: policyUrl }), prefix,
     Number(process.env.EVENTHUB_MCP_MAX_CONCURRENT ?? "1"));
   const bridgeAuth = required("BRIDGE_TOKEN");
+  const previewSubject = process.env.VERCEL_ENV === "preview" &&
+    process.env.VERCEL_GIT_COMMIT_REF === "mcp-policy-state" &&
+    resource === "https://art56-server-v3-git-mcp-policy-state-igorlabakis-projects.vercel.app/mcp/v1"
+    ? required("TEST_SUBJECT").trim() : undefined;
   if (bridgeAuth.length < 32) throw new Error("Invalid bridge configuration");
   return {
     reader,
     issuer,
     resource,
     consent: consentRouter({
+      previewSubject,
       reader,
       prefix,
       digest,
@@ -116,6 +121,8 @@ export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter>
       const parsed = grantSchema.safeParse(JSON.parse(raw));
       if (!parsed.success) return null;
       const g = parsed.data;
+      if (previewSubject && (t.sub !== previewSubject || g.userId !== "mcp-fixture-user" ||
+          g.venueId !== "mcp-fixture-venue" || g.organizationId !== "mcp-fixture-org")) return null;
       if (
         g.issuer !== issuer ||
         g.sub !== t.sub ||

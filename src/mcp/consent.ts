@@ -26,6 +26,7 @@ const choice = z
   .object({ ticket, venueId: id.optional(), action: z.enum(["preview", "allow", "cancel", "revoke"]) })
   .strict();
 type Ports = {
+  previewSubject?: string;
   reader: PrismaClient;
   prefix: string;
   digest: (...parts: string[]) => string;
@@ -38,6 +39,7 @@ type Ports = {
 };
 // Only a trusted IdP bridge may create pending tickets. Browser cannot choose subject or scopes.
 export function consentRouter({
+  previewSubject,
   reader,
   prefix,
   digest,
@@ -61,6 +63,11 @@ export function consentRouter({
     try {
       if (req.params.step === "start") {
         const request = pending.parse(req.body);
+        if (previewSubject && (request.sub !== previewSubject || request.userId !== "mcp-fixture-user" ||
+          request.scopes.join(" ") !== "context:read" || request.modes.length)) {
+          res.sendStatus(403);
+          return;
+        }
         const now = Math.floor(Date.now() / 1000);
         if (
           request.issuer !== issuer ||
@@ -77,7 +84,8 @@ export function consentRouter({
         }
         const code = randomBytes(32).toString("base64url");
         await store.insert(prefix + "pending:" + digest(code), JSON.stringify(request), request.expiresAt);
-        res.json({ ticket: code, consentUrl: new URL(panel).origin + "/mcp/consent#" + code });
+        const proof = previewSubject ? "." + digest("preview-only", previewSubject, code) : "";
+        res.json({ ticket: code, consentUrl: new URL(panel).origin + "/mcp/consent#" + code + proof });
         return;
       }
       if (req.params.step !== "result") {
@@ -95,7 +103,16 @@ export function consentRouter({
       res.sendStatus(e instanceof z.ZodError ? 400 : 503);
     }
   });
-  router.post("/mcp/consent", ensureAuthenticate, express.json({ limit: 2048 }), async (req, res) => {
+  router.post("/mcp/consent", express.json({ limit: 2048 }), (req,res,next) => {
+    if (!previewSubject) return ensureAuthenticate(req,res,next);
+    const code = ticket.safeParse(req.body?.ticket);
+    if (!code.success || req.get("origin") !== new URL(panel).origin) return void res.sendStatus(403);
+    const expected = Buffer.from("Bearer " + digest("preview-only",previewSubject,code.data));
+    const received = Buffer.from(req.get("authorization") || "");
+    if (received.length !== expected.length || !timingSafeEqual(expected,received)) return void res.sendStatus(403);
+    (req as AuthenticatedRequest).user = {id:"mcp-fixture-user"};
+    next();
+  }, async (req, res) => {
     res.set("Cache-Control", "no-store");
     try {
       const userId = (req as AuthenticatedRequest).user.id;
@@ -110,6 +127,7 @@ export function consentRouter({
       const now = Math.floor(Date.now() / 1000);
       if (
         userId !== request.userId ||
+        (previewSubject && (request.sub !== previewSubject || (venueId && venueId !== "mcp-fixture-venue"))) ||
         request.issuer !== issuer ||
         request.resource !== resource ||
         request.clientId !== clientId ||
@@ -133,6 +151,7 @@ export function consentRouter({
       });
       const venues = rows.filter(
         (row) =>
+          (!previewSubject || row.venue.id === "mcp-fixture-venue") &&
           row.venue.organizationId === row.userOrganization.organizationId &&
           row.permissions
             .split(",")
