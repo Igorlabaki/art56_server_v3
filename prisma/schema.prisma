@@ -9,6 +9,15 @@ datasource db {
   relationMode      = "prisma"
 }
 
+// MCP control plane only. UTC epoch seconds. Active reservations do not expire.
+model McpPolicyState {
+  stateKey  String @id @db.VarChar(191)
+  payload   String @db.Text
+  expiresAt BigInt?
+
+  @@index([expiresAt])
+}
+
 model RefreshToken {
   id        String    @id @default(uuid())
   expireIn  Int

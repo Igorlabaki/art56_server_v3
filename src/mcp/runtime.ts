@@ -1,0 +1,194 @@
+import { PrismaClient } from "@prisma/client";
+import { createHmac } from "node:crypto";
+import { z } from "zod";
+import { policyStore } from "./policy-store";
+import { consentRouter } from "./consent";
+import cors from "cors";
+import { createRouter, Runtime } from "./http";
+import { auth0Verifier } from "./auth0";
+
+const id = z.string().min(1).max(191);
+const grantSchema = z.object({
+  userId: id,
+  venueId: id,
+  organizationId: id,
+  sub: id,
+  revision: id,
+  issuer: id,
+  clientId: id,
+  resource: z.string().url(),
+  scopes: z.array(id),
+  rights: z.array(id),
+  expiresAt: z.number().int(),
+  active: z.literal(true),
+  modes: z.array(z.enum(["quote", "finance", "analytics", "records", "cache"])),
+});
+const tokenSchema = z.object({
+  active: z.literal(true),
+  iss: id,
+  sub: id,
+  aud: z.union([id, z.array(id)]),
+  client_id: id,
+  exp: z.number().int(),
+  scope: z.string(),
+  grant_id: id,
+  token_type: z.string().regex(/^bearer$/i),
+  token_use: z.literal("access_token"),
+});
+function required(name: string) {
+  const value = process.env["EVENTHUB_MCP_" + name];
+  if (!value) throw new Error("MCP configuration missing: " + name);
+  return value;
+}
+function https(name: string) {
+  const value = required(name),
+    url = new URL(value);
+  if (url.protocol !== "https:" || url.username || url.password || url.hash || url.search)
+    throw new Error("Invalid MCP endpoint");
+  return value;
+}
+async function post(url: string, authorization: string, body: string, type: string) {
+  const result = await fetch(url, {
+    method: "POST",
+    redirect: "error",
+    headers: { authorization, "content-type": type },
+    body,
+    signal: AbortSignal.timeout(900),
+  });
+  if (!result.ok) throw new Error("Unavailable dependency");
+  return result.json();
+}
+export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter> } {
+  const issuer = https("OAUTH_ISSUER"),
+    clientId = required("OAUTH_CLIENT_ID"),
+    resource = https("RESOURCE_URL"),
+    verify = process.env.EVENTHUB_MCP_OAUTH_PROVIDER === "auth0"
+      ? auth0Verifier(issuer, resource, clientId)
+      : introspector(),
+    key = required("SIGNING_KEY");
+  if (key.length < 32 || new URL(resource).pathname !== "/mcp/v1")
+    throw new Error("Invalid MCP configuration");
+  const readerUrl = required("READER_DATABASE_URL");
+  const policyUrl = required("POLICY_DATABASE_URL");
+  if (!policyUrl.startsWith("mysql://") || policyUrl === readerUrl ||
+      (new URL(policyUrl).host === new URL(readerUrl).host &&
+       new URL(policyUrl).username === new URL(readerUrl).username))
+    throw new Error("Separate MCP database credentials required");
+  const reader = new PrismaClient({ datasourceUrl: readerUrl });
+  const digest = (...parts: string[]) =>
+    createHmac("sha256", key).update(JSON.stringify(parts)).digest("hex");
+  const prefix = "eh:" + digest(resource) + ":";
+  const store = policyStore(new PrismaClient({ datasourceUrl: policyUrl }), prefix,
+    Number(process.env.EVENTHUB_MCP_MAX_CONCURRENT ?? "1"));
+  const bridgeAuth = required("BRIDGE_TOKEN");
+  if (bridgeAuth.length < 32) throw new Error("Invalid bridge configuration");
+  return {
+    reader,
+    issuer,
+    resource,
+    consent: consentRouter({
+      reader,
+      prefix,
+      digest,
+      store,
+      issuer,
+      clientId,
+      resource,
+      panel: https("PANEL_URL"),
+      bridgeAuth,
+    }),
+    origins: required("ORIGINS")
+      .split(",")
+      .map((x) => new URL(x.trim()).origin),
+    async authenticate(token) {
+      const result = tokenSchema.safeParse(await verify(token));
+      if (!result.success) return null;
+      const t = result.data;
+      if (
+        t.iss !== issuer ||
+        t.client_id !== clientId ||
+        ![t.aud].flat().includes(resource) ||
+        t.exp <= Date.now() / 1000
+      )
+        return null;
+      const raw = await store.get(prefix + "consent:" + digest(issuer, t.sub, clientId));
+      if (typeof raw !== "string") return null;
+      const parsed = grantSchema.safeParse(JSON.parse(raw));
+      if (!parsed.success) return null;
+      const g = parsed.data;
+      if (
+        g.issuer !== issuer ||
+        g.sub !== t.sub ||
+        g.resource !== resource ||
+        g.clientId !== clientId ||
+        g.revision !== t.grant_id ||
+        g.expiresAt <= Date.now() / 1000
+      )
+        return null;
+      const membership = await reader.userVenuePermission.findFirst({
+        where: {
+          venueId: g.venueId,
+          venue: { organizationId: g.organizationId, organization: { id: g.organizationId } },
+          userOrganization: { organizationId: g.organizationId, userId: g.userId, user: { id: g.userId } },
+        },
+        select: { id: true, accessRevision: true, permissions: true, venue: { select: { name: true } } },
+      });
+      if (!membership) return null;
+      const rights = membership.permissions
+        .split(",")
+        .map((x) => x.trim())
+        .filter((x) => g.rights.includes(x))
+        .sort();
+      return {
+        key,
+        userId: g.userId,
+        organizationId: g.organizationId,
+        venueId: g.venueId,
+        label: membership.venue.name,
+        grant: g.revision,
+        revision: digest(membership.id, String(membership.accessRevision), raw),
+        scopes: t.scope
+          .split(" ")
+          .filter((x) => g.scopes.includes(x))
+          .sort(),
+        rights,
+        modes: g.modes,
+      };
+    },
+    acquire(s, id) {
+      return store.acquire(digest(s.grant), digest(s.venueId), id);
+    },
+    release(_s, id) {
+      return store.release(id);
+    },
+    quota(s) {
+      return store.quota(digest(s.grant), digest(s.venueId));
+    },
+    async audit(s, id, tool, status, ms) {
+      const event = {
+        id,
+        at: new Date().toISOString(),
+        user: digest(s.userId),
+        venue: digest(s.venueId),
+        version: "2.0",
+        tool,
+        status,
+        ms,
+      };
+      await store.audit(id, JSON.stringify(event));
+    },
+  };
+}
+function introspector() {
+  const endpoint = https("INTROSPECTION_URL"), authorization = required("INTROSPECTION_AUTH");
+  return (token: string) => post(endpoint, authorization,
+    new URLSearchParams({ token, token_type_hint: "access_token" }).toString(),
+    "application/x-www-form-urlencoded");
+}
+export function mcpRouter() {
+  const rt = runtime(),
+    router = createRouter(rt);
+  router.use("/mcp/consent", cors({ origin: new URL(https("PANEL_URL")).origin, methods: ["POST"] }));
+  router.use(rt.consent);
+  return router;
+}

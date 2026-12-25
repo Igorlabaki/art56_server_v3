@@ -1,0 +1,186 @@
+import type { ConsentStore } from "./policy-store";
+import express from "express";
+import { randomUUID, randomBytes, timingSafeEqual } from "node:crypto";
+import type { PrismaClient } from "@prisma/client";
+import { z } from "zod";
+import { ensureAuthenticate } from "../middleware/ensureAuthenticate";
+import type { AuthenticatedRequest } from "../types/authenticated-request";
+import { tools } from "./policy";
+
+const ticket = z.string().regex(/^[a-zA-Z0-9_-]{32,128}$/);
+const id = z.string().min(1).max(191);
+const pending = z
+  .object({
+    userId: id,
+    sub: id,
+    issuer: id,
+    clientId: id,
+    resource: z.string().url(),
+    scopes: z.array(id).min(1),
+    modes: z.array(z.enum(["analytics", "quote", "finance", "records", "cache"])),
+    expiresAt: z.number().int(),
+    consentUntil: z.number().int(),
+  })
+  .strict();
+const choice = z
+  .object({ ticket, venueId: id.optional(), action: z.enum(["preview", "allow", "cancel", "revoke"]) })
+  .strict();
+type Ports = {
+  reader: PrismaClient;
+  prefix: string;
+  digest: (...parts: string[]) => string;
+  panel: string;
+  bridgeAuth: string;
+  store: ConsentStore;
+  issuer: string;
+  clientId: string;
+  resource: string;
+};
+// Only a trusted IdP bridge may create pending tickets. Browser cannot choose subject or scopes.
+export function consentRouter({
+  reader,
+  prefix,
+  digest,
+  store,
+  issuer,
+  clientId,
+  resource,
+  panel,
+  bridgeAuth,
+}: Ports) {
+  const router = express.Router();
+  // Server-to-server handoff. The IdP owns login, PKCE, exact redirects and refresh rotation.
+  router.post("/mcp/bridge/:step", express.json({ limit: 4096 }), async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const actual = Buffer.from(req.get("authorization") || ""),
+      expected = Buffer.from("Bearer " + bridgeAuth);
+    if (req.get("origin") || actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
+      res.sendStatus(403);
+      return;
+    }
+    try {
+      if (req.params.step === "start") {
+        const request = pending.parse(req.body);
+        const now = Math.floor(Date.now() / 1000);
+        if (
+          request.issuer !== issuer ||
+          request.clientId !== clientId ||
+          request.resource !== resource ||
+          request.expiresAt <= now ||
+          request.expiresAt > now + 600 ||
+          request.consentUntil <= now ||
+          request.consentUntil > now + 30 * 86400 ||
+          (request.modes.includes("records") && !request.scopes.includes("records:read"))
+        ) {
+          res.sendStatus(400);
+          return;
+        }
+        const code = randomBytes(32).toString("base64url");
+        await store.insert(prefix + "pending:" + digest(code), JSON.stringify(request), request.expiresAt);
+        res.json({ ticket: code, consentUrl: new URL(panel).origin + "/mcp/consent#" + code });
+        return;
+      }
+      if (req.params.step !== "result") {
+        res.sendStatus(404);
+        return;
+      }
+      const code = ticket.parse(req.body.ticket);
+      const raw = await store.take(prefix + "decision:" + digest(code));
+      if (typeof raw !== "string") {
+        res.sendStatus(204);
+        return;
+      }
+      res.json(JSON.parse(raw));
+    } catch (e) {
+      res.sendStatus(e instanceof z.ZodError ? 400 : 503);
+    }
+  });
+  router.post("/mcp/consent", ensureAuthenticate, express.json({ limit: 2048 }), async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      const userId = (req as AuthenticatedRequest).user.id;
+      const { ticket, venueId, action } = choice.parse(req.body);
+      const key = prefix + "pending:" + digest(ticket);
+      const raw = await store.get(key);
+      if (typeof raw !== "string") {
+        res.sendStatus(403);
+        return;
+      }
+      const request = pending.parse(JSON.parse(raw));
+      const now = Math.floor(Date.now() / 1000);
+      if (
+        userId !== request.userId ||
+        request.issuer !== issuer ||
+        request.resource !== resource ||
+        request.clientId !== clientId ||
+        request.expiresAt <= now ||
+        request.expiresAt > now + 600 ||
+        request.consentUntil <= now ||
+        request.consentUntil > now + 30 * 86400 ||
+        !request.scopes.every((scope) => Object.values(tools).some((t) => t[1].includes(scope)))
+      ) {
+        res.sendStatus(403);
+        return;
+      }
+      const consentKey = prefix + "consent:" + digest(issuer, request.sub, clientId);
+      const rows = await reader.userVenuePermission.findMany({
+        where: { userOrganization: { userId } },
+        select: {
+          permissions: true,
+          venue: { select: { id: true, name: true, organizationId: true } },
+          userOrganization: { select: { organizationId: true } },
+        },
+      });
+      const venues = rows.filter(
+        (row) =>
+          row.venue.organizationId === row.userOrganization.organizationId &&
+          row.permissions
+            .split(",")
+            .map((p) => p.trim())
+            .includes("USE_MCP"),
+      );
+      if (action === "preview") {
+        res.json({
+          clientId,
+          resource,
+          scopes: request.scopes,
+          expiresAt: request.consentUntil,
+          venues: venues.map((x) => ({ id: x.venue.id, name: x.venue.name })),
+        });
+        return;
+      }
+      const chosen = venues.find((row) => row.venue.id === venueId);
+      if (action === "allow" && !chosen) {
+        res.sendStatus(403);
+        return;
+      }
+      const revision = randomUUID();
+      const grant = {
+        ...request,
+        revision,
+        active: true,
+        expiresAt: request.consentUntil,
+        venueId,
+        organizationId: chosen?.venue.organizationId,
+        rights: chosen?.permissions.split(",").map((p) => p.trim()),
+      };
+      const decision = JSON.stringify({
+        action,
+        sub: request.sub,
+        grant_id: action === "allow" ? revision : undefined,
+      });
+      const ok = await store.decide({
+        pending: key, expected: raw, consent: consentKey, decision: prefix + "decision:" + digest(ticket),
+        action, grant: JSON.stringify(grant), until: request.consentUntil, answer: decision,
+      });
+      if (!ok) {
+        res.sendStatus(409);
+        return;
+      }
+      res.json({ action });
+    } catch (e) {
+      res.sendStatus(e instanceof z.ZodError ? 400 : 503);
+    }
+  });
+  return router;
+}

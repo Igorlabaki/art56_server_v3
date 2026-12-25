@@ -52,6 +52,10 @@ import { adminRoutes } from "./router/admin";
 import { eventReviewRoutes } from "./router/event-reviews";
 
 const app = express();
+// Keep the dedicated boundary ahead of legacy CORS and body parsers.
+if (process.env.EVENTHUB_MCP_ENABLED === "true") {
+  app.use(require("./mcp/runtime").mcpRouter());
+}
 
 app.use(
   cors({
