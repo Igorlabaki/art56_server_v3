@@ -9,6 +9,13 @@ const random = () => randomBytes(32).toString("base64url");
 const valid = (x:unknown): x is string => typeof x === "string" && /^[\w-]{43}$/.test(x);
 const cookie = (req:Request) => req.get("cookie")?.match(/(?:^|; *)__Host-eh-proof=([\w-]{43})(?:;|$)/)?.[1];
 const failure = "Não foi possível confirmar sua conta. Reinicie a conexão pelo ChatGPT.";
+export async function checkGoogleProfile(payload: {nonce?:unknown;sub?:string;email_verified?:unknown},
+  nonce:string, googleId:string, userInfo:()=>Promise<{sub?:string;email_verified?:unknown}>) {
+  if(!nonce || payload.nonce!==nonce || payload.sub!=="google-oauth2|"+googleId) return false;
+  if(payload.email_verified!==undefined) return payload.email_verified===true;
+  const profile=await userInfo();
+  return profile.sub===payload.sub && profile.email_verified===true;
+}
 
 export function privateIdentity(router:Router, opts:{
   binding:PrivateBinding;google?:{client:string;secret:string};issuer:string;panel:string;
@@ -70,27 +77,40 @@ export function privateIdentity(router:Router, opts:{
   });
   router.get("/mcp/confirm",async(req,res)=>{
     res.set("Referrer-Policy","no-referrer");
+    let stage="browser";
     try {
       const browser=cookie(req),{state,code}=req.query;
       if(!browser||!valid(state)||typeof code!=="string")throw Error();
+      stage="transaction";
       const flow=await store.take(prefix+"google:"+digest(state,browser));
       if(!flow)throw Error();
       const tx=JSON.parse(flow);
+      stage="exchange";
       const response=await fetch(new URL("oauth/token",issuer),{method:"POST",redirect:"error",
         body:new URLSearchParams({grant_type:"authorization_code",client_id:google.client,client_secret:google.secret,
           redirect_uri:callback,code,code_verifier:tx.verifier}),signal:AbortSignal.timeout(5000)});
       if(!response.ok)throw Error();
+      stage="signature";
+      const tokens=await response.json() as {id_token:string;access_token:string};
       const {jwtVerify,createRemoteJWKSet}=await jose();
-      const {payload}=await jwtVerify((await response.json() as {id_token:string}).id_token,
+      const {payload}=await jwtVerify(tokens.id_token,
         createRemoteJWKSet(new URL(".well-known/jwks.json",issuer)),{issuer,audience:google.client,
           algorithms:["RS256"],maxTokenAge:"5m",requiredClaims:["exp","iat","sub","nonce"]});
-      if(payload.nonce!==tx.nonce || payload.email_verified!==true ||
-        payload.sub!=="google-oauth2|"+binding.googleId)throw Error();
+      stage="identity";
+      if(!await checkGoogleProfile(payload,tx.nonce,binding.googleId,async()=>{
+        stage="userinfo";
+        if(!tokens.access_token)throw Error();
+        const info=await fetch(new URL("userinfo",issuer),{redirect:"error",signal:AbortSignal.timeout(4000),
+          headers:{Authorization:"Bearer "+tokens.access_token}});
+        if(!info.ok)throw Error();
+        return await info.json() as {sub:string;email_verified:boolean};
+      }))throw Error();
+      stage="return";
       const dest=new URL("/mcp/consent",origin);
       dest.searchParams.set("state",tx.state);
       dest.hash=tx.ticket+"."+digest("google",browser,tx.ticket,binding.googleId);
       res.redirect(303,dest.href);
-    } catch {res.status(403).type("text").send(failure)}
+    } catch {res.status(403).type("text").send(failure+" ["+stage+"]")}
   });
   return (req,res,next)=>{
     const browser=cookie(req),ticket=req.body?.ticket;

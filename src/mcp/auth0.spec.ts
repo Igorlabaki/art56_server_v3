@@ -1,6 +1,20 @@
 import { it, expect, vi } from "vitest";
 import { SignJWT, generateKeyPair } from "jose";
 import { auth0Verifier } from "./auth0";
+import { checkGoogleProfile } from "./private-identity";
+
+it("only accepts a verified Google profile bound to the same signed subject and nonce",async()=>{
+  const claims={sub:"google-oauth2|123",nonce:"session"};
+  const info=vi.fn(async()=>({sub:claims.sub,email_verified:true}));
+  const check=(patch:object)=>checkGoogleProfile({...claims,...patch},"session","123",info);
+  expect(await check({email_verified:true})).toBe(true);
+  for(const bad of [{sub:"other"},{nonce:"other"},{email_verified:false},{email_verified:"true"}])
+    expect(await check(bad)).toBe(false);
+  expect(info).not.toHaveBeenCalled();
+  expect(await check({})).toBe(true);
+  info.mockResolvedValueOnce({sub:"other",email_verified:true});
+  expect(await check({})).toBe(false);
+});
 const action = require("../../scripts/mcp-auth0-action.cjs");
 
 it("restricts the private connector to its verified subject, PKCE and aggregate scopes", async () => {
