@@ -68,13 +68,21 @@ const routes: Record<string, object[]> = {
   })],
   get_metric_definitions: [meta, guide], get_data_capabilities: [meta, guide]
 };
+type Shape = { properties: Record<string, object>, required: string[] };
+function variants(schema: object, legacy: boolean): object {
+  if ("oneOf" in schema) return { oneOf: (schema.oneOf as object[]).map(item => variants(item, legacy)) };
+  const { properties, required } = schema as Shape;
+  if (legacy) return object({ ...properties, version: { const: "2.0" } }, [...required, "version"]);
+  return object(properties, required.filter(k => k !== "version" && k !== "basis"));
+}
+
 export function indicatorContracts() {
   const defs: Record<string, object> = { ...definitions };
   for (const [name, [input, data]] of Object.entries(routes)) {
     const key = name + "_in", out = name + "_out";
     const legacy = definitions[out as keyof typeof definitions] as typeof definitions.get_financial_summary_out;
     defs[key + "Legacy"] = defs[key];
-    defs[key] = { oneOf: [defs[key], input] };
+    defs[key] = { oneOf: [variants(input, false), variants(defs[key], true)] };
     const envelope = (changes: object) => ({ ...legacy, properties: { ...legacy.properties, ...changes } });
     defs[out] = {
       oneOf: [envelope({ filtersApplied: { $ref: "#/$defs/" + key + "Legacy" } }), envelope({
@@ -90,8 +98,8 @@ export function indicatorContracts() {
   return defs;
 }
 export const hints: Record<string, string> = {
-  get_commercial_analytics: "3.0: use version=3.0 e basis=createdAt para desempenho, startDate para eventos. Sem data de aprovação. priceRange em centavos e guestRange em pessoas, limites inclusivos salvo minExclusive/maxExclusive. priceMode panel ou fixed.",
-  get_financial_summary: "3.0: use version=3.0 e mode flow por pagamento ou cohort por evento aprovado. Valores em centavos.",
-  get_metric_definitions: "Use version=3.0 para regras dos indicadores privados.",
-  get_data_capabilities: "Use version=3.0 para capacidades dos indicadores privados."
+  get_commercial_analytics: "Padrão 3.0. Use basis=createdAt para desempenho, startDate para eventos (padrão sem base). Sem data de aprovação. priceRange em centavos e guestRange em pessoas, limites inclusivos salvo minExclusive/maxExclusive. priceMode panel ou fixed.",
+  get_financial_summary: "Padrão 3.0. Use mode flow por pagamento ou cohort por evento aprovado. Valores em centavos.",
+  get_metric_definitions: "Padrão 3.0 para regras dos indicadores privados.",
+  get_data_capabilities: "Padrão 3.0 para capacidades dos indicadores privados."
 };

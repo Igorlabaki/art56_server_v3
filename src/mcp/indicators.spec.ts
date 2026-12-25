@@ -141,7 +141,14 @@ it("filters in either order before computing quartiles and keeps legacy results 
   const b = await f.query({ dimension: "price_band", filters: [...filters].reverse() });
   expect(a.data).toEqual(b.data);
   expect(a.data).toMatchObject({ current: { cutsCents: [2000, 4000, 6000] } });
-  expect((await execute(f.db, session, commercial, { year: 2026 })).schemaVersion).toBe("2.0");
+  expect((await execute(f.db, session, commercial, { year: 2026, version: "2.0" })).schemaVersion).toBe("2.0");
+  expect(await execute(f.db, session, commercial, {year:2026})).toMatchObject({
+    schemaVersion:"3.0", filtersApplied:{basis:"startDate",version:"3.0"}
+  });
+  for (const name of ["get_data_capabilities","get_metric_definitions"])
+    expect((await execute(f.db,session,name,{})).schemaVersion).toBe("3.0");
+  expect((await execute(f.db,session,financial,{year:2026,mode:"flow"})).schemaVersion).toBe("3.0");
+  await expect(execute(f.db,session,commercial,{year:2026,version:"4.0"})).rejects.toThrow("INVALID_ARGUMENT");
 });
 it("keeps the cache out of private calculations and blocks forged identity", async () => {
   const f = fixture([sale]);

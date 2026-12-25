@@ -1,3 +1,4 @@
+import { hints } from "./indicator-schemas";
 import {indicators} from "./indicators";
 import { randomUUID } from "node:crypto";
 import { EventCategory } from "@prisma/client";
@@ -187,6 +188,13 @@ export async function execute(db: DB, s: Session, name: string, input: unknown) 
   ensure(allowed(s).includes(name), "UNSUPPORTED");
   const catalog=s.privateAR756?privateSchemas:schemas;
   ensure(catalog[name + "_in"].valid(input));
+  if (s.privateAR756 && Object.prototype.hasOwnProperty.call(hints, name)) {
+    const { version = "3.0", ...params } = input as Record<string, unknown>;
+    input = version === "2.0" ? params : {
+      ...(name === "get_commercial_analytics" ? { basis: "startDate" } : {}),
+      ...params, version,
+    };
+  }
   const a = input as Args,
     stamp = new Date().toISOString();
   async function run() {

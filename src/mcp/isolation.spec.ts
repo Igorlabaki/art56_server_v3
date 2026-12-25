@@ -29,7 +29,7 @@ const sales = venues.flatMap(v => Array.from({length:v.count}, (_,i) => ({
   startDate:date, guestNumber:50, trafficSource:"OTHER", eventCategory:"OTHER",
 })));
 const payments = sales.map(x => ({venueId:x.venueId, proposalId:x.id, paymentDate:date,
-  proposal:{venueId:x.venueId}, amount:x.amountPaid}));
+  proposal:{venueId:x.venueId,startDate:x.startDate}, amount:x.amountPaid}));
 function reader(rows = payments) {
   return {
     venue:{findFirst:async ({where}: {where:{id:string; organizationId:string}}) => {
@@ -93,7 +93,7 @@ it.each(venues)("isolates profile, sales, receipts and balances for $id", async 
 
 it("rejects a payment linked to a proposal in another venue in both reports",async()=>{
   const session = (await connect().rt.authenticate("test"))!;
-  const db = reader([{...payments[0],proposal:{venueId:"B"}},...payments.slice(1)]);
+  const db = reader([{...payments[0],proposal:{...payments[0].proposal,venueId:"B"}},...payments.slice(1)]);
   for(const mode of ["flow","cohort"])
     await expect(execute(db,session,"get_financial_summary",{year:2025,mode})).rejects.toThrow("NO_COVERAGE");
 });
@@ -186,7 +186,7 @@ it("keeps the private branch closed until configured and pins all four identity 
   const normal = {...session,privateAR756:false};
   for (const mode of ["flow","cohort"]) {
     const args = {year:2025,mode};
-    const expected = mode==="flow" ? {receivedCents:25000} :
+    const expected = mode==="flow" ? {flowCents:25000} :
       {contractedCents:100000,appliedCents:25000,outstandingCents:75000};
     expect(await execute(single,session,"get_financial_summary",args)).toMatchObject({
       data:{rows:expect.arrayContaining([expect.objectContaining({month:5,...expected})])}});
@@ -195,7 +195,7 @@ it("keeps the private branch closed until configured and pins all four identity 
   }
   await expect(execute(single,normal,"get_commercial_analytics",{year:2025})).rejects.toThrow("SUPPRESSED");
   expect(await execute(single,session,"get_commercial_analytics",{year:2025})).toMatchObject({
-    data:{current:{summary:expect.arrayContaining([expect.objectContaining({key:"contractedRevenue",value:100000})])}}});
+    data:{current:{summary:{approvedCents:100000}}}});
   expect(allowed(session)).toEqual(["get_business_context","get_commercial_analytics",
     "get_data_capabilities","get_financial_summary","get_metric_definitions"]);
   expect(mocks.membership).toHaveBeenCalledWith(expect.objectContaining({
