@@ -7,6 +7,7 @@ import { ensureAuthenticate } from "../middleware/ensureAuthenticate";
 import type { AuthenticatedRequest } from "../types/authenticated-request";
 import { tools } from "./policy";
 import { PrivateBinding, privateConsent } from "./private-ar756";
+import { privateIdentity } from "./private-identity";
 
 // Preview allowlist is an additional restriction, never a substitute for membership.
 export function pilotVenue(venueId: string, organizationId: string) {
@@ -33,6 +34,7 @@ const choice = z
   .object({ ticket, venueId: id.optional(), action: z.enum(["preview", "allow", "cancel", "revoke"]) })
   .strict();
 type Ports = {
+  google?: {client:string; secret:string};
   binding?: PrivateBinding;
   previewSubject?: string;
   reader: PrismaClient;
@@ -47,6 +49,7 @@ type Ports = {
 };
 // Only a trusted IdP bridge may create pending tickets. Browser cannot choose subject or scopes.
 export function consentRouter({
+  google,
   binding,
   previewSubject,
   reader,
@@ -61,6 +64,7 @@ export function consentRouter({
 }: Ports) {
   if (binding && previewSubject) throw new Error("Conflicting MCP identities");
   const router = express.Router();
+  const identity = binding ? privateIdentity(router, {binding,google,issuer,panel,store,prefix,digest}) : undefined;
   // Server-to-server handoff. The IdP owns login, PKCE, exact redirects and refresh rotation.
   router.post("/mcp/bridge/:step", express.json({ limit: 4096 }), async (req, res) => {
     res.set("Cache-Control", "no-store");
@@ -122,6 +126,7 @@ export function consentRouter({
     }
   });
   router.post("/mcp/consent", express.json({ limit: 2048 }), (req,res,next) => {
+    if (identity) return identity(req,res,next);
     if (!previewSubject) return ensureAuthenticate(req,res,next);
     const code = ticket.safeParse(req.body?.ticket);
     if (!code.success || req.get("origin") !== new URL(panel).origin) return void res.sendStatus(403);
@@ -164,7 +169,7 @@ export function consentRouter({
         where: binding ? {
           venueId: binding.venueId,
           venue: { organizationId: binding.organizationId, name: "AR756" },
-          userOrganization: { userId, organizationId: binding.organizationId, user: { id: binding.userId } },
+          userOrganization: { userId, organizationId: binding.organizationId, user: { id: binding.userId, googleId:binding.googleId } },
         } : { userOrganization: { userId } },
         select: {
           permissions: true,

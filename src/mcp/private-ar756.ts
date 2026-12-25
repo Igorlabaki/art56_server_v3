@@ -1,4 +1,5 @@
 export type PrivateBinding = {
+  googleId: string;
   sub: string;
   userId: string;
   organizationId: string;
@@ -7,12 +8,12 @@ export type PrivateBinding = {
 
 export const privateScopes = ["context:read", "commercial:read", "finance:read"];
 
-export function matchesPrivateGrant(binding: PrivateBinding, grant: PrivateBinding) {
+export function matchesPrivateGrant(binding: PrivateBinding, grant: Omit<PrivateBinding,"googleId">) {
   return grant.sub === binding.sub && grant.userId === binding.userId &&
     grant.organizationId === binding.organizationId && grant.venueId === binding.venueId;
 }
 
-export function privateConsent(binding: PrivateBinding, request: {
+export function privateConsent(binding: Pick<PrivateBinding,"userId"|"sub">, request: {
   userId: string; sub: string; scopes: string[]; modes: string[]; consentUntil: number;
 }, now: number) {
   return request.userId === binding.userId && request.sub === binding.sub &&

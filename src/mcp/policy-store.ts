@@ -90,6 +90,11 @@ export function policyStore(db:PrismaClient, prefix:string, maxConcurrent = 8) {
       const key=prefix+"audit:"+id;
       await db.$executeRaw`INSERT INTO McpPolicyState (stateKey,payload,expiresAt)
         VALUES (${key},${payload},UNIX_TIMESTAMP()+2592000)`;
+      // Bounded cleanup on an isolated control branch, in addition to scheduled purge.
+      if (process.env.VERCEL_GIT_COMMIT_REF === "mcp-ar756-private") {
+        await db.$executeRaw`DELETE FROM McpPolicyState WHERE expiresAt <= UNIX_TIMESTAMP()
+          ORDER BY expiresAt LIMIT 50`;
+      }
     },
   };
 }

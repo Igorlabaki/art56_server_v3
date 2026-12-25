@@ -3,6 +3,7 @@ import { runtime } from "./runtime";
 import { DB, allowed, sign } from "./policy";
 import { execute } from "./read";
 import { privateConsent } from "./private-ar756";
+import { createHash } from "node:crypto";
 
 // Only the external identity provider and persistence boundaries are replaced.
 const mocks = vi.hoisted(() => ({ token: vi.fn(), get: vi.fn(), membership: vi.fn() }));
@@ -159,13 +160,22 @@ it("keeps the private branch closed until configured and pins all four identity 
   vi.stubEnv("EVENTHUB_MCP_PRIVATE_ENABLED","false");
   expect(() => runtime()).toThrow("Private deployment not configured");
   vi.stubEnv("EVENTHUB_MCP_PRIVATE_ENABLED","true");
-  vi.stubEnv("EVENTHUB_MCP_POLICY_DATABASE_URL","mysql://policy@control.example/test");
+  for(const [role,login] of [["CONTROL","policy"],["READER","reader"]]){
+    vi.stubEnv("EVENTHUB_MCP_"+role+"_PIN",createHash("sha256").update(login).digest("hex"));
+    vi.stubEnv("EVENTHUB_MCP_"+(role==="CONTROL"?"POLICY":"READER")+"_DATABASE_URL",
+      "mysql://"+login+"@mock.psdb.cloud/ar756?sslaccept=strict");
+  }
+  vi.stubEnv("EVENTHUB_MCP_PRIVATE_GOOGLE_ID","123456789012");
+  vi.stubEnv("EVENTHUB_MCP_GOOGLE_CLIENT","client");
+  vi.stubEnv("EVENTHUB_MCP_GOOGLE_SECRET","synthetic");
   vi.stubEnv("EVENTHUB_MCP_PRIVATE_SUBJECT",grant.sub);
   vi.stubEnv("EVENTHUB_MCP_PRIVATE_USER_ID",grant.userId);
   vi.stubEnv("EVENTHUB_MCP_PRIVATE_ORG_ID",grant.organizationId);
   vi.stubEnv("EVENTHUB_MCP_PRIVATE_VENUE_ID",grant.venueId);
   const rt = runtime();
   const link = {id:"link", accessRevision:1, permissions:rights.join(","),venue:{name:"AR756"}};
+  vi.stubEnv("EVENTHUB_MCP_CONTROL_PIN", "wrong-credential");
+  expect(() => runtime()).toThrow("Private deployment not configured");
   expect(rt.supportedScopes).toEqual(scopes);
   mocks.membership.mockResolvedValue(link);
   const session = (await rt.authenticate("test"))!;
@@ -173,7 +183,7 @@ it("keeps the private branch closed until configured and pins all four identity 
     "get_data_capabilities","get_financial_summary","get_metric_definitions"]);
   expect(mocks.membership).toHaveBeenCalledWith(expect.objectContaining({
     where:expect.objectContaining({userOrganization:expect.objectContaining({
-      user:{id:grant.userId}, userId:grant.userId, organizationId:grant.organizationId,
+      user:{id:grant.userId,googleId:"123456789012"}, userId:grant.userId, organizationId:grant.organizationId,
     })}),
   }));
   for (const field of ["sub","userId","venueId","organizationId"]) {

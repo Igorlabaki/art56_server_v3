@@ -1,5 +1,5 @@
 import { PrismaClient } from "@prisma/client";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { z } from "zod";
 import { policyStore } from "./policy-store";
 import { consentRouter, pilotVenue } from "./consent";
@@ -87,10 +87,16 @@ export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter>
       process.env.EVENTHUB_MCP_OAUTH_PROVIDER !== "auth0" ||
       process.env.EVENTHUB_MCP_PRIVATE_ENABLED !== "true" ||
       new URL(resource).hostname !== process.env.VERCEL_BRANCH_URL ||
-      new URL(policyUrl).host === new URL(readerUrl).host)) {
+      ![readerUrl,policyUrl].every((url,i) => {
+        const db = new URL(url);
+        return db.protocol === "mysql:" && db.searchParams.get("sslaccept") === "strict" &&
+          db.pathname === "/ar756" && db.hostname.endsWith(".psdb.cloud") &&
+          createHash("sha256").update(db.username).digest("hex") === required(i ? "CONTROL_PIN" : "READER_PIN");
+      }))) {
     throw new Error("Private deployment not configured");
   }
   const binding = privateBranch ? {
+    googleId: z.string().regex(/^[0-9]{10,30}$/).parse(required("PRIVATE_GOOGLE_ID")),
     sub: id.parse(required("PRIVATE_SUBJECT").trim()),
     userId: id.parse(required("PRIVATE_USER_ID").trim()),
     venueId: id.parse(required("PRIVATE_VENUE_ID").trim()),
@@ -107,6 +113,7 @@ export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter>
     issuer,
     resource,
     consent: consentRouter({
+      google: binding ? { client:required("GOOGLE_CLIENT"), secret:required("GOOGLE_SECRET") } : undefined,
       binding,
       previewSubject,
       reader,
@@ -158,7 +165,7 @@ export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter>
           venue: { organizationId: g.organizationId, organization: { id: g.organizationId },
             ...(binding ? { name: "AR756" } : {}) },
           userOrganization: { organizationId: g.organizationId, userId: g.userId,
-            user: { id: g.userId } },
+            user: { id: g.userId, ...(binding ? {googleId: binding.googleId} : {}) } },
         },
         select: { id: true, accessRevision: true, permissions: true, venue: { select: { name: true } } },
       });
