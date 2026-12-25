@@ -51,20 +51,22 @@ export function split(x: Sale): Record<string, string> {
     year: iso(x.startDate).slice(0, 4),
   };
 }
-function summarize(rows: Sale[]) {
+function summarize(rows: Sale[], session?: Session) {
   const approved = rows.filter((x) => x.approved),
     n = rows.length,
     c = approved.length;
   // Match the panel's accumulator. Round to cents only at the output boundary.
-  return summarizeTotals(n, c, sum(rows.map((x) => x.totalAmount)), sum(approved.map((x) => x.totalAmount)));
+  return summarizeTotals(n, c, sum(rows.map((x) => x.totalAmount)), sum(approved.map((x) => x.totalAmount)), session);
 }
-export function summarizeTotals(n: number, c: number, quoted: number, revenue: number) {
+export function summarizeTotals(n: number, c: number, quoted: number, revenue: number, session?: Session) {
   ensure(
     [n, c, cents(quoted), cents(revenue)].every(Number.isSafeInteger) && c >= 0 && n >= c,
     "INVALID_OUTPUT",
   );
-  safeCount(c);
-  safeCount(n - c);
+  if (session?.privateAR756 !== true) {
+    safeCount(c);
+    safeCount(n - c);
+  }
   return [
     metric("proposals", n, n),
     metric("closed", c, n),
@@ -75,14 +77,14 @@ export function summarizeTotals(n: number, c: number, quoted: number, revenue: n
     metric("contractedRevenue", cents(revenue), c, "BRL_cent"),
   ];
 }
-export function commercial(rows: Sale[], a: Args) {
+export function commercial(rows: Sale[], a: Args, session?: Session) {
   ensure(!a.secondary || (a.dimension && a.secondary !== a.dimension));
   const filters = a.filters || [];
   ensure(new Set(filters.map((x) => x.dimension)).size === filters.length);
   for (const f of filters) {
     ensure(options.includes(f.dimension + "=" + f.key), "UNSUPPORTED");
     const keep = rows.filter((x) => split(x)[f.dimension] === f.key);
-    summarize(rows.filter((x) => split(x)[f.dimension] !== f.key));
+    summarize(rows.filter((x) => split(x)[f.dimension] !== f.key), session);
     rows = keep;
   }
   const groups = new Map<string, Sale[]>();
@@ -94,10 +96,10 @@ export function commercial(rows: Sale[], a: Args) {
       groups.get(key)!.push(x);
     }
   return {
-    summary: summarize(rows),
+    summary: summarize(rows, session),
     rows: bounded([...groups.keys()].sort(), 30).map((key) => ({
       key,
-      measures: summarize(groups.get(key)!),
+      measures: summarize(groups.get(key)!, session),
     })),
   };
 }
@@ -120,7 +122,7 @@ export async function sales(db: DB, s: Session, a: Args) {
       }),
       4999,
     );
-    return { period: p.period, ...commercial(rows, a) };
+    return { period: p.period, ...commercial(rows, a, s) };
   }
   const current = await read(window);
   let previous = null;
@@ -184,7 +186,7 @@ export async function financial(db: DB, s: Session, a: Args) {
   const rows = (a.month ? [a.month] : Array.from({ length: 12 }, (_, i) => i + 1)).map((month) => {
     const group = sales.filter((x) => x.startDate.getUTCMonth() + 1 === month);
     const entries = payments.filter((x) => x.paymentDate.getUTCMonth() + 1 === month);
-    safeCount(flow ? new Set(entries.map((x) => x.proposalId)).size : group.length);
+    if (s.privateAR756 !== true) safeCount(flow ? new Set(entries.map((x) => x.proposalId)).size : group.length);
     let contracted = 0,
       applied = 0,
       outstanding = 0,
