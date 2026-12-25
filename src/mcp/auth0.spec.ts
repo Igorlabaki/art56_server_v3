@@ -3,6 +3,26 @@ import { SignJWT, generateKeyPair } from "jose";
 import { auth0Verifier } from "./auth0";
 const action = require("../../scripts/mcp-auth0-action.cjs");
 
+it("limits preview consent to requested aggregate scopes", async () => {
+  const preview = require("../../scripts/mcp-preview-action.cjs");
+  const resource = "https://art56-server-v3-git-mcp-policy-state-igorlabakis-projects.vercel.app/mcp/v1";
+  const mock = vi.fn(async () => Response.json({ticket:"invalid", consentUrl:""}));
+  vi.stubGlobal("fetch", mock);
+  try {
+    for (const extended of [false, true]) {
+      const scopes = extended ? ["context:read","commercial:read","finance:read"] : ["context:read"];
+      await preview.onExecutePostLogin({
+        client:{client_id:"tpc_kPaLso9wVUBkbsTQHywaZs"},resource_server:{identifier:resource},
+        user:{user_id:"test",email_verified:true},secrets:{TEST_SUBJECT:"test"},
+        transaction:{requested_scopes:[...scopes,"records:read","pricing:read"]},
+      }, {redirect:{canRedirect:()=>true}, access:{deny:vi.fn()}});
+      expect(mock).toHaveBeenLastCalledWith(expect.anything(),expect.objectContaining({
+        body: expect.stringContaining(JSON.stringify(scopes)),
+      }));
+    }
+  } finally { vi.unstubAllGlobals(); }
+});
+
 it("requires an issuer-bound RS256 token with the expected client, audience and consent", async () => {
   const issuer="https://login.example/", audience="https://api.example/mcp/v1";
   const pair=await generateKeyPair("RS256");

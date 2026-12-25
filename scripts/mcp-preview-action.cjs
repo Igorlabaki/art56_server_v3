@@ -20,8 +20,16 @@ exports.onExecutePostLogin = async (e,api) => {
   if (!api.redirect.canRedirect() || !e.transaction?.requested_scopes?.includes("context:read"))
     return api.access.deny("Solicite context:read no ChatGPT.");
   const now = Math.floor(Date.now()/1000);
+  const scopes=["context:read"];
+  const modes=[];
+  for (const [scope,mode] of [["commercial:read","analytics"],["finance:read","finance"]]) {
+    if (e.transaction.requested_scopes.includes(scope)) {
+      scopes.push(scope);
+      modes.push(mode);
+    }
+  }
   const {ticket,consentUrl}=await bridge(e,"start",{issuer,clientId,resource,sub:e.user.user_id,
-    userId:"mcp-fixture-user",scopes:["context:read"],modes:[],expiresAt:now+480,consentUntil:now+3600});
+    userId:"mcp-fixture-user",scopes,modes,expiresAt:now+480,consentUntil:now+3600});
   if(!/^[A-Za-z0-9_-]{43}$/.test(ticket) || !consentUrl.startsWith(panel+"#"+ticket+"."))
     return api.access.deny("Solicitação inválida.");
   api.transaction.setMetadata("eh_ticket",ticket);

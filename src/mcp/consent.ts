@@ -64,7 +64,12 @@ export function consentRouter({
       if (req.params.step === "start") {
         const request = pending.parse(req.body);
         if (previewSubject && (request.sub !== previewSubject || request.userId !== "mcp-fixture-user" ||
-          request.scopes.join(" ") !== "context:read" || request.modes.length)) {
+          ![
+            [["context:read"], []],
+            [["context:read", "commercial:read"], ["analytics"]],
+            [["context:read", "finance:read"], ["finance"]],
+            [["context:read", "commercial:read", "finance:read"], ["analytics", "finance"]],
+          ].some(pair => JSON.stringify(pair) === JSON.stringify([request.scopes, request.modes])))) {
           res.sendStatus(403);
           return;
         }
