@@ -117,6 +117,8 @@ function definitions(s: Session, a: Args) {
                 : "count",
       }));
   });
+  if (!entries.length && !a.group && !a.keys)
+    return { data: { definitions: [] }, limitations: ["Nenhuma métrica disponível nas permissões atuais."] };
   ensure(entries.length && (!a.keys || entries.length === a.keys.length), "UNSUPPORTED");
   return { data: { definitions: entries.sort((x, y) => x.key.localeCompare(y.key)) } };
 }

@@ -62,9 +62,10 @@ export function createRouter(rt: Runtime) {
       const id = randomUUID(),
         start = Date.now();
       let ended = false;
+      let reserving = false;
       const timer = setTimeout(() => {
         ended = true;
-        if (!res.headersSent) res.sendStatus(504);
+        if (!reserving && !res.headersSent) res.sendStatus(504);
       }, 5000);
       const deny = () => {
         if (!res.headersSent)
@@ -93,7 +94,13 @@ export function createRouter(rt: Runtime) {
           return void res.sendStatus(400);
         const tool = body.method === "tools/call" ? body.params?.name : undefined;
         const visible = allowed(s);
-        if (!(await rt.acquire(s, id))) return res.set("Retry-After", "60").sendStatus(429);
+        if (ended) return;
+        reserving = true;
+        if (!(await rt.acquire(s, id))) {
+          if (ended) return void res.sendStatus(504);
+          return void res.set("Retry-After", "60").sendStatus(429);
+        }
+        let respond: (() => void) | undefined;
         let status = "ok";
         const auditName = visible.includes(tool) ? tool : "protocol";
         const actor = { userId: s.userId, venueId: s.venueId };
@@ -101,7 +108,8 @@ export function createRouter(rt: Runtime) {
           if (ended) return;
           if (body.method === "tools/call" && !visible.includes(tool)) {
             await rt.audit(actor, id, "denied", "forbidden", Date.now() - start);
-            return void res.sendStatus(403);
+            respond = () => res.sendStatus(403);
+            return;
           }
           const handler = createMcpHandler(
             () => {
@@ -168,22 +176,29 @@ export function createRouter(rt: Runtime) {
           const current = await rt.authenticate(token);
           if (!current || sign(current, current) !== sign(s, s)) {
             await rt.audit(actor, id, auditName, "revoked", Date.now() - start);
-            return deny();
+            respond = deny;
+            return;
           }
           if (Buffer.byteLength(response) > 65536) {
             await rt.audit(actor, id, auditName, "limit", Date.now() - start);
-            return void res.sendStatus(413);
+            respond = () => res.sendStatus(413);
+            return;
           }
           await rt.audit(actor, id, auditName, answer.ok ? status : "protocol_error", Date.now() - start);
-          if (!ended && !res.destroyed) {
+          respond = () => {
             for (const key of ["content-type", "mcp-protocol-version"]) {
               const value = answer.headers.get(key);
               if (value) res.set(key, value);
             }
             res.status(answer.status).send(response);
-          }
+          };
         } finally {
+          // Serverless runtimes can suspend execution once the response is sent.
           await rt.release(s, id);
+          if (!res.headersSent && !res.destroyed) {
+            if (ended) res.sendStatus(504);
+            else respond?.();
+          }
         }
       };
       try {

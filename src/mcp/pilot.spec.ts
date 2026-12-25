@@ -62,6 +62,12 @@ describe("MCP · synthetic pilot", () => {
     expect(allowed({ ...session, scopes: [] })).toEqual(["get_data_capabilities", "get_metric_definitions"]);
     expect(allowed({ ...session, modes: [] })).not.toContain("get_commercial_records");
   });
+  it("returns an empty dictionary for context-only access and rejects restricted filters", async () => {
+    const limited = { ...session, rights: ["USE_MCP", "VIEW_VENUE_INFO"], scopes: ["context:read"] };
+    const lookup = (args: object) => execute(db, limited, "get_metric_definitions", args);
+    await expect(lookup({})).resolves.toMatchObject({ data: { definitions: [] } });
+    await expect(lookup({ group: "finance" })).rejects.toThrow("UNSUPPORTED");
+  });
   it.each([
     ["business_context", {}],
     ["data_capabilities", {}],
@@ -173,6 +179,8 @@ describe("MCP · synthetic pilot", () => {
         });
       expect((await post("tools/list", {}, "invalid")).status).toBe(401);
       expect((await post("tools/list", {}, "test", { origin: "https://bad.example" })).status).toBe(403);
+      vi.mocked(rt.release).mockRejectedValueOnce(new Error("release failed"));
+      expect((await post("tools/list")).status).toBe(503);
       const list = await post("tools/list");
       expect(list.status).toBe(200);
       expect(await list.text()).toContain("get_business_context");
