@@ -1,3 +1,4 @@
+import {useIndicatorReports,asCents} from "../../functions/indicator-values";
 import { Prisma, PrismaClient, Proposal } from "@prisma/client"
 import { reconcilePendingReview } from "../../use-cases/event-reviews/workflow";
 import { AdsReportProposalRow, CommercialAnalysisReportRow, EventOriginReportRow, EventProfileReportRow, LeadTimeReportRow, ListProposalDbQuery, ProposalListDailyBucket, ProposalListRow, ProposalReferralRead, ProposalWindowQuery, ReportProposalWhere, ServiceAdherenceReportRow, SimulatorBaselineProposalRow, VisitStudyComparisonQuery, VisitStudyComparisonRow, VisitStudyLinkedQuery, VisitStudyLinkedRow } from "../interface/proposal-repository-interface";
@@ -897,19 +898,17 @@ export class PrismaProposalRepository implements ProposalRepositoryInterface {
   }
 
   async revenueYearsProposals(venueId: string): Promise<{ years: number[]; proposals: MonthlyAverageProposal[] }> {
-    const revenueEvents = await this.prisma.dateEvent.findMany({
-      where: revenueEventWhere(venueId),
-      select: {
-        startDate: true,
-        proposal: { select: { totalAmount: true } },
-      },
-    });
-    const years = revenueYears(
-      revenueEvents.map((event) => ({
-        startDate: event.startDate,
-        totalAmount: event.proposal?.totalAmount ?? null,
-      }))
-    );
+    const years = useIndicatorReports()
+      ? revenueYears((await this.prisma.proposal.findMany({
+          where: { venueId, approved: true },
+          select: { startDate: true, totalAmount: true },
+        })).map(row => ({ ...row, totalAmount: asCents(row.totalAmount) / 100 })))
+      : revenueYears((await this.prisma.dateEvent.findMany({
+          where: revenueEventWhere(venueId),
+          select: { startDate: true, proposal: { select: { totalAmount: true } } },
+        })).map(event => ({
+          startDate: event.startDate, totalAmount: event.proposal?.totalAmount ?? null,
+        })));
     if (years.length === 0) return { years, proposals: [] };
 
     const proposals = await this.prisma.proposal.findMany({

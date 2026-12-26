@@ -1,3 +1,4 @@
+import { addReportMoney, reportBRL, reportTicket as ticket } from "./indicator-values";
 import { ExpenseType } from "@prisma/client";
 import { recurringAmounts } from "./expense-recurrence";
 import {
@@ -62,10 +63,6 @@ function rate(part: number, whole: number): number | null {
   return part / whole;
 }
 
-function ticket(sum: number, count: number): number | null {
-  if (count <= 0) return null;
-  return sum / count;
-}
 
 function inRange(date: Date, period: SimulatorPeriod): boolean {
   return date >= period.gte && date < period.lt;
@@ -100,16 +97,16 @@ export function buildSimulatorBaseline(input: SimulatorBaselineInput): Simulator
   for (const row of input.proposals) {
     if (!inRange(row.startDate, period)) continue;
     proposals += 1;
-    quoteSum += row.totalAmount;
+    quoteSum = addReportMoney(quoteSum, row.totalAmount);
     const index = monthIndex(row.startDate, slots);
     if (index >= 0) monthlyProposals[index] += 1;
     if (row.approved) {
       closed += 1;
-      closedSum += row.totalAmount;
-      rentalSum += row.basePrice;
+      closedSum = addReportMoney(closedSum, row.totalAmount);
+      rentalSum = addReportMoney(rentalSum, row.basePrice);
       if (index >= 0) {
         monthlyClosed[index] += 1;
-        monthlyRevenue[index] += row.totalAmount;
+        monthlyRevenue[index] = addReportMoney(monthlyRevenue[index], row.totalAmount);
       }
     }
   }
@@ -145,11 +142,11 @@ export function buildSimulatorBaseline(input: SimulatorBaselineInput): Simulator
       conversion: rate(closed, proposals),
       closedTicket: ticket(closedSum, closed),
       quoteTicket: ticket(quoteSum, proposals),
-      contractedRevenue: closedSum,
+      contractedRevenue: reportBRL(closedSum),
       rentalTicket: ticket(rentalSum, closed),
       monthlyProposals,
       monthlyClosed,
-      monthlyRevenue,
+      monthlyRevenue: monthlyRevenue.map(reportBRL),
     },
     expenses,
     capacity: capacityOf(input.maxGuest),

@@ -9,10 +9,9 @@ class UpdateUserController {
     constructor(private updateUseCase: UpdateUserCase) { }
     async handle(req: Request, resp: Response) {
         try {
-            console.log(req.body)
-            const body: UpdateUserRequestParams = req.body
-
-            updateUserSchema.parse(body);
+            const body: UpdateUserRequestParams = updateUserSchema.pick({
+                userId: true, username: true, name: true, email: true, avatarUrl: true
+            }).parse(req.body);
 
             if (req.file) {
                 const fileKey = `${Date.now()}-${randomUUID()}-${req.file.originalname}`;

@@ -1,3 +1,4 @@
+import { addReportMoney, reportBRL } from "./indicator-values";
 import { ExpenseType, TrafficSource } from "@prisma/client";
 import { ADS_CHANNELS, AdsChannel, recurringAmounts } from "./expense-recurrence";
 import { localDateParts, REPORT_TIME_ZONE } from "./local-date";
@@ -69,9 +70,10 @@ function withCosts(row: Pick<AdsReportTotals, "spent" | "proposals" | "events" |
   const hasSpent = row.spent > 0;
   return {
     ...row,
+    revenue: reportBRL(row.revenue),
     costPerProposal: hasSpent && row.proposals > 0 ? row.spent / row.proposals : null,
     costPerEvent: hasSpent && row.events > 0 ? row.spent / row.events : null,
-    roas: hasSpent ? row.revenue / row.spent : null,
+    roas: hasSpent ? reportBRL(row.revenue) / row.spent : null,
   };
 }
 
@@ -106,7 +108,7 @@ export function buildAdsReport(
     row.proposals += 1;
     if (proposal.approved) {
       row.events += 1;
-      row.revenue += proposal.totalAmount ?? 0;
+      row.revenue = addReportMoney(row.revenue, proposal.totalAmount ?? 0);
     }
   }
 

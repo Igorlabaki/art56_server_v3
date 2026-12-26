@@ -51,6 +51,7 @@ export interface VenueAnalyticsResponse {
     value: number;
     isPositive: boolean;
   };
+  revenueBasis?: "approvedStartDate";
   monthlyRevenue: number;
   revenueVariation: {
     value: number;

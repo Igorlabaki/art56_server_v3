@@ -1,3 +1,4 @@
+import {useIndicatorReports,contractedFor,asCents} from "../../functions/indicator-values";
 import dayjs from "dayjs"
 
 import { PrismaClient, Venue, User, Image, Text, Question } from "@prisma/client"
@@ -732,7 +733,8 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
     const previousYear = previousYearWindow(selectedYear, params?.month === 'all' ? null : selectedMonth);
 
     // Anos do seletor: independem do filtro; cada ano vem do startDate de um orçamento deste espaço
-    const [venue, proposalStarts, revenueEvents] = await Promise.all([
+    const standardized=useIndicatorReports();
+    const [venue, proposalStarts, revenueHistory] = await Promise.all([
       this.prisma.venue.findUnique({
       where: { id: venueId },
       select: {
@@ -831,13 +833,17 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
         select: { startDate: true },
       }),
       // Anos do Desempenho Mensal: so os anos em que o espaço teve receita
-      this.prisma.dateEvent.findMany({
+      standardized ? this.prisma.proposal.findMany({
+        where: {venueId, approved:true}, select: {startDate:true,totalAmount:true},
+      }) : this.prisma.dateEvent.findMany({
         where: revenueEventWhere(venueId),
         select: {
           startDate: true,
           proposal: { select: { totalAmount: true } },
         },
-      }),
+      }).then(events => events.map(event => ({
+        startDate: event.startDate, totalAmount: event.proposal?.totalAmount ?? 0,
+      }))),
     ]);
 
     if (!venue) return null;
@@ -845,15 +851,15 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
     const proposalYears = uniqueProposalYears(
       proposalStarts.map((proposal) => proposal.startDate)
     );
-    const yearsWithRevenue = revenueYears(
-      revenueEvents.map((event) => ({
-        startDate: event.startDate,
-        totalAmount: event.proposal?.totalAmount ?? null,
-      }))
-    );
+    const contracted = (year: number, month: number, annual = params?.month === "all") =>
+      contractedFor(revenueHistory, new Date(Date.UTC(year, month, 1)),
+        new Date(Date.UTC(year, month + (annual ? 12 : 1), 1)));
+    const yearsWithRevenue = revenueYears(standardized
+      ? revenueHistory.map(row => ({ ...row, totalAmount: asCents(row.totalAmount) / 100 }))
+      : revenueHistory);
 
     const monthNumber = sameMonthNumber(params?.month) ?? (params?.month === "all" ? null : today.getMonth() + 1);
-    const sameMonthEvents = monthNumber === null || yearsWithRevenue.length === 0
+    const sameMonthEvents = standardized || monthNumber === null || yearsWithRevenue.length === 0
       ? []
       : await this.prisma.dateEvent.findMany({
         where: sameMonthEventWhere(venueId, monthNumber, yearsWithRevenue),
@@ -864,7 +870,7 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
       });
     const sameMonthRevenue = monthNumber === null
       ? null
-      : sameMonthRevenueByYear({
+      : standardized ? yearsWithRevenue.map(year=>({year,revenue:contracted(year,monthNumber-1,false)})) : sameMonthRevenueByYear({
         month: monthNumber,
         years: yearsWithRevenue,
         events: sameMonthEvents.map((event) => ({
@@ -900,13 +906,19 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
     ).length;
 
     // Propostas do período selecionado (todas as propostas, independente de DateEvent)
-    const proposalsThisMonth = venue.proposals.filter(proposal => 
+    const annualWindow = params?.month === "all";
+    const countProposals = (year: number, month: number) => {
+      const start = Date.UTC(year, month, 1);
+      const end = Date.UTC(year, month + (annualWindow ? 12 : 1), 1);
+      return proposalStarts.filter(({ startDate }) => startDate.getTime() >= start && startDate.getTime() < end).length;
+    };
+    const proposalsThisMonth = standardized ? countProposals(selectedYear, selectedMonth) : venue.proposals.filter(proposal =>
       proposal.startDate >= firstDayOfMonth && 
       proposal.startDate <= lastDayOfMonth
     ).length;
 
     // Propostas do período anterior (todas as propostas, independente de DateEvent)
-    const proposalsLastMonth = venue.proposals.filter(proposal => 
+    const proposalsLastMonth = standardized ? countProposals(selectedYear, selectedMonth - (annualWindow ? 12 : 1)) : venue.proposals.filter(proposal =>
       proposal.startDate >= firstDayOfLastMonth && 
       proposal.startDate <= lastDayOfLastMonth
     ).length;
@@ -938,7 +950,7 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
     };
 
     // Receita do período selecionado (apenas das propostas vinculadas a DateEvents)
-    const monthlyRevenue = venue.DateEvent
+    const monthlyRevenue = standardized?contracted(selectedYear,selectedMonth):venue.DateEvent
       .filter(event => 
         event.startDate >= firstDayOfMonth && 
         event.startDate <= lastDayOfMonth && 
@@ -948,7 +960,7 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
       .reduce((total: number, event) => total + event.proposal!.totalAmount, 0);
 
     // Receita do período anterior (apenas das propostas vinculadas a DateEvents)
-    const lastMonthRevenue = venue.DateEvent
+    const lastMonthRevenue = standardized?contracted(selectedYear,selectedMonth-(params?.month==="all"?12:1)):venue.DateEvent
       .filter(event => 
         event.startDate >= firstDayOfLastMonth && 
         event.startDate <= lastDayOfLastMonth && 
@@ -967,13 +979,13 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
     const previousYearEvents = venue.DateEvent.filter(event =>
       event.type === 'EVENT' && inPreviousYear(event.startDate)
     );
-    const previousYearRevenue = previousYearEvents
+    const previousYearRevenue = standardized?contracted(selectedYear-1,selectedMonth):previousYearEvents
       .filter(event => event.proposal?.totalAmount)
       .reduce((total: number, event) => total + event.proposal!.totalAmount, 0);
     const previousYearVisits = venue.DateEvent.filter(event =>
       event.type === 'VISIT' && inPreviousYear(event.startDate)
     ).length;
-    const previousYearProposals = venue.proposals.filter(proposal =>
+    const previousYearProposals = standardized ? countProposals(selectedYear - 1, selectedMonth) : venue.proposals.filter(proposal =>
       inPreviousYear(proposal.startDate)
     ).length;
 
@@ -989,7 +1001,7 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
       const monthStart = new Date(selectedYear, monthIndex, 1);
       const monthEnd = new Date(selectedYear, monthIndex + 1, 0);
 
-      const monthRevenue = venue.DateEvent
+      const monthRevenue = standardized?contracted(selectedYear,monthIndex,false):venue.DateEvent
         .filter(event => 
           event.startDate >= monthStart && 
           event.startDate <= monthEnd && 
@@ -1011,6 +1023,7 @@ export class PrismaVenueRepository implements VenueRepositoryInterface {
       proposalsVariation,
       totalVisits: visitsThisMonth,
       visitsVariation,
+      ...(standardized && { revenueBasis: "approvedStartDate" as const }),
       monthlyRevenue,
       revenueVariation,
       yearlyChange: yearlyChangeByKpi,

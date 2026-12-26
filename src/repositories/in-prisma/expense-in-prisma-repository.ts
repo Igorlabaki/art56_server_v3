@@ -127,7 +127,7 @@ export class PrismaExpenseRepository implements ExpenseRepositoryInterface {
       })
     }
 
-    async analyze({venueId,year}:AnalysisExpenseRequestParamSchema): Promise<Expense[] | null> {
+    async analyze({venueId,year,month}:AnalysisExpenseRequestParamSchema): Promise<Expense[] | null> {
       return await this.prisma.expense.findMany({
         where: {
           venueId,
@@ -137,7 +137,10 @@ export class PrismaExpenseRepository implements ExpenseRepositoryInterface {
             },
             {
               recurring: false, // Somente os não recorrentes do ano escolhido
-              paymentDate: reportYearRange(Number(year)),
+              paymentDate: month ? {
+                gte: new Date(Date.UTC(Number(year), month - 1, 1)),
+                lt: new Date(Date.UTC(Number(year), month, 1)),
+              } : reportYearRange(Number(year)),
             },
           ],
         },

@@ -1,3 +1,4 @@
+import {useIndicatorReports, addReportMoney, reportBRL} from "../../../functions/indicator-values";
 
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error";
 import { VenueRepositoryInterface } from "../../../repositories/interface/venue-repository-interface";
@@ -86,33 +87,37 @@ class GetVenueAnalysisByMonthUseCase {
         };
 
         reponse.forEach((proposal) => {
-            const month = new Date(proposal.startDate)
+            const month = useIndicatorReports()?months[new Date(proposal.startDate).getUTCMonth()]:new Date(proposal.startDate)
                 .toLocaleString("pt-BR", { month: "short" })
                 .toLowerCase();
 
             if (proposal?.approved) {
                 allApprovedData.count += 1;
-                allApprovedData.total += proposal.totalAmount;
+                allApprovedData.total = addReportMoney(allApprovedData.total, proposal.totalAmount);
                 allApprovedData.guestNumber += proposal.guestNumber;
 
                 resultEventsByMonth[month].count += 1;
-                resultEventsByMonth[month].total += proposal.totalAmount;
+                resultEventsByMonth[month].total = addReportMoney(resultEventsByMonth[month].total, proposal.totalAmount);
                 resultEventsByMonth[month].guestNumber += proposal.guestNumber;
             }
 
             resultProposalByMonth[month].count += 1;
-            resultProposalByMonth[month].total += proposal.totalAmount;
+            resultProposalByMonth[month].total = addReportMoney(resultProposalByMonth[month].total, proposal.totalAmount);
             resultProposalByMonth[month].guestNumber += proposal.guestNumber;
 
             // Atualiza os totais absolutos corretamente (sem usar [month])
             allProposalData.count += 1;
-            allProposalData.total += proposal.totalAmount;
+            allProposalData.total = addReportMoney(allProposalData.total, proposal.totalAmount);
             allProposalData.guestNumber += proposal.guestNumber;
         });
 
         const resultTotalArray = allProposalData;
         const resultEventsByMonthArray = Object.values(resultEventsByMonth);
         const resultProposalByMonthArray = Object.values(resultProposalByMonth);
+
+        for (const item of [allApprovedData, allProposalData, ...resultEventsByMonthArray, ...resultProposalByMonthArray]) {
+            item.total = reportBRL(item.total);
+        }
 
         // Media de cada mes nos anos com receita, mesma regra de anos do Desempenho Mensal
         const averageSource = average === "true"

@@ -1,3 +1,4 @@
+import { useIndicatorReports } from "./indicator-values";
 import { EventCategory, eventCategoryCounts } from "./event-category";
 
 export const GUEST_BUCKETS = [
@@ -17,7 +18,7 @@ export interface EventProfileRow {
 export interface EventProfileData {
   year: number;
   events: number;
-  guestBuckets: { key: GuestBucketKey; min: number; max: number | null; count: number }[];
+  guestBuckets: { key: GuestBucketKey | "unknown"; min: number | null; max: number | null; count: number }[];
   categories: { eventCategory: EventCategory | null; count: number }[];
   capacity: {
     maxGuest: number;
@@ -40,10 +41,15 @@ export function buildEventProfile(
 ): EventProfileData {
   const guestBuckets = GUEST_BUCKETS.map((bucket) => ({ ...bucket, count: 0 }));
   const capacityValid = isValidCapacity(maxGuest);
+  let missing = 0;
   let atLeast80 = 0;
   let above100 = 0;
 
   for (const row of rows) {
+    if (useIndicatorReports() && row.guestNumber == null) {
+      missing++;
+      continue;
+    }
     const guest = Math.max(row.guestNumber ?? 0, 0);
     guestBuckets.find((bucket) => bucket.max === null || guest <= bucket.max)!.count += 1;
     if (capacityValid) {
@@ -53,6 +59,7 @@ export function buildEventProfile(
   }
 
   const events = rows.length;
+  const known = events - missing;
   const categories = eventCategoryCounts(rows.map((row) => ({ eventCategory: row.eventCategory, count: 1 })))
     .filter((item) => item.count > 0)
     .sort((a, b) => b.count - a.count)
@@ -61,15 +68,18 @@ export function buildEventProfile(
   return {
     year,
     events,
-    guestBuckets: guestBuckets.map(({ key, min, max, count }) => ({ key, min, max, count })),
+    guestBuckets: [
+      ...guestBuckets,
+      ...(missing ? [{ key: "unknown" as const, min: null, max: null, count: missing }] : []),
+    ],
     categories,
     capacity: capacityValid
       ? {
           maxGuest,
           atLeast80,
           above100,
-          atLeast80Rate: events > 0 ? atLeast80 / events : null,
-          above100Rate: events > 0 ? above100 / events : null,
+          atLeast80Rate: known > 0 ? atLeast80 / known : null,
+          above100Rate: known > 0 ? above100 / known : null,
         }
       : null,
   };

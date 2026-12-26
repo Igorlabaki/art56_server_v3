@@ -1,9 +1,11 @@
+import { randomBytes } from "node:crypto"
+import { google } from "googleapis"
+import { z } from "zod"
 import dayjs from "dayjs"
 import { hash } from "bcryptjs"
 import { AccessTokenProvider } from "../../../provider/access-token-provider"
 import { HttpTokenError } from "../../../errors/errors-type/http-token-error"
 import { GenerateRefreshToken } from "../../../provider/generate-refresh-token"
-import { HttpConflictError } from "../../../errors/errors-type/htttp-conflict-error"
 import { UserRepositoryInterface } from "../../../repositories/interface/user-repository-interface"
 import { RegisterGoogleUserRequestParams } from "../../../zod/auth/register-google-user-params-schema"
 import { SessionRepositoryInterface } from "../../../repositories/interface/session-repository-interface"
@@ -14,74 +16,27 @@ class RegisterGoogleUserUseCase {
         private sessionRepository: SessionRepositoryInterface
     ) { }
 
-    async execute({ googleToken, userData }: RegisterGoogleUserRequestParams) {
-        console.log("[RegisterGoogleUser] email:", userData?.email);
-        // Validate if user exists
-        const userAlreadyExists = await this.userRepository.getByEmail(userData.email)
-        console.log("[RegisterGoogleUser] userAlreadyExists:", !!userAlreadyExists, userAlreadyExists ? "id=" + userAlreadyExists.id : "");
+    async execute({ googleToken }: RegisterGoogleUserRequestParams) {
+        const audience = process.env.GOOGLE_CLIENT_ID?.trim()
+        if (!audience) throw new HttpTokenError()
+        const claims = await this.verify(googleToken, audience)
+        const linked = await this.userRepository.getByGoogleId(claims.sub)
+        if (linked && linked.email.toLowerCase() !== claims.email.toLowerCase()) throw new HttpTokenError()
+        if (!linked && (process.env.EVENTHUB_QA_EXISTING_ONLY === "1" ||
+            await this.userRepository.getByEmail(claims.email))) throw new HttpTokenError()
 
-        if (userAlreadyExists) {
-            // Se usuário existe, verifica se já tem Google vinculado
-            if (userAlreadyExists.googleId) {
-                if (userAlreadyExists.googleId !== userData.googleId) {
-                    throw new HttpConflictError("Conta Google já vinculada a outro usuário")
-                }
-                // Se for o mesmo googleId, atualiza dados se necessário
-                // ... lógica de atualização se precisar
-            } else {
-                // Se não tem Google vinculado, vincula
-                await this.userRepository.update({
-                    userId: userAlreadyExists.id,
-                    googleId: userData.googleId,
-                })
-            }
-
-            // Continua com o fluxo normal usando o usuário existente
-            const accessTokenProvider = new AccessTokenProvider()
-            const accessToken = await accessTokenProvider.execute(userAlreadyExists)
-
-            const generateRefreshToken = new GenerateRefreshToken()
-            const refreshToken = await generateRefreshToken.execute(userAlreadyExists.id)
-
-            if (!refreshToken) {
-                throw new HttpTokenError()
-            }
-
-            const expiresAt = dayjs.unix(refreshToken.expireIn).toDate();
-
-            const session = await this.sessionRepository.create({
-                expiresAt: expiresAt,
-                userId: refreshToken.userId,
-                refreshTokenId: refreshToken.id,
-            })
-
-            if (!session) {
-                throw new Error("Erro ao criar sessão")
-            }
-
-            return { accessToken, session }
-        }
-
-        console.log("[RegisterGoogleUser] novo usuário, registrando...");
-        const passwordHash = await hash(userData.password, 8)
-        // Se não existe, registra novo usuário
-        const newUser = await this.userRepository.register({
-            email: userData.email,
-            username: userData.name,
-            googleId: userData.googleId,
-            avatarUrl: userData.picture,
-            password: passwordHash
+        const user = linked ?? await this.userRepository.register({
+            email: claims.email,
+            username: claims.name || claims.email.split("@")[0],
+            googleId: claims.sub,
+            avatarUrl: claims.picture,
+            password: await hash(randomBytes(32).toString("hex"), 12)
         })
-
-        if (!newUser) {
-            throw new Error("Erro ao criar o usuario.")
-        }
-
-        const accessTokenProvider = new AccessTokenProvider()
-        const accessToken = await accessTokenProvider.execute(newUser)
+        if (!user) throw new HttpTokenError()
+        const accessToken = await new AccessTokenProvider().execute(user)
 
         const generateRefreshToken = new GenerateRefreshToken()
-        const refreshToken = await generateRefreshToken.execute(newUser.id)
+        const refreshToken = await generateRefreshToken.execute(user.id)
 
         if (!refreshToken) {
             throw new HttpTokenError()
@@ -101,6 +56,23 @@ class RegisterGoogleUserUseCase {
         }
 
         return { accessToken, session }
+    }
+    private async verify(idToken: string, audience: string) {
+        try {
+            const ticket = await new google.auth.OAuth2().verifyIdToken({ idToken, audience })
+            return z.object({
+                sub: z.string().min(1),
+                email: z.string().email(),
+                email_verified: z.literal(true),
+                aud: z.literal(audience),
+                iss: z.enum(["accounts.google.com", "https://accounts.google.com"]),
+                exp: z.number().gt(Date.now() / 1000),
+                name: z.string().optional(),
+                picture: z.string().optional()
+            }).parse(ticket.getPayload())
+        } catch {
+            throw new HttpTokenError()
+        }
     }
 }
 

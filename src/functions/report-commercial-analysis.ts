@@ -1,3 +1,4 @@
+import { addReportMoney, asCents, guestRange, priceEdges, reportBRL as money, reportTicket as meanMoney, useIndicatorReports } from "./indicator-values";
 import { EVENT_CATEGORIES, EventCategory } from "./event-category";
 import { civilDayNumber, localDateParts, REPORT_TIME_ZONE } from "./local-date";
 import { GUEST_BUCKETS, GuestBucketKey } from "./report-event-profile";
@@ -207,11 +208,11 @@ export function commercialPeriod(year: number, month?: number | null): Period {
 
 function addRow(acc: Acc, row: CommercialAnalysisRow) {
   acc.proposals += 1;
-  acc.quoteSum += row.totalAmount;
-  acc.discountAmount += row.discountAmount;
+  acc.quoteSum = addReportMoney(acc.quoteSum, row.totalAmount);
+  acc.discountAmount = addReportMoney(acc.discountAmount, row.discountAmount);
   if (row.approved) {
     acc.closed += 1;
-    acc.closedSum += row.totalAmount;
+    acc.closedSum = addReportMoney(acc.closedSum, row.totalAmount);
   }
 }
 
@@ -229,10 +230,10 @@ function toSegment(
     proposalShare: rate(acc.proposals, totals.proposals),
     closed: acc.closed,
     conversion: rate(acc.closed, acc.proposals),
-    quoteTicket: ticket(acc.quoteSum, acc.proposals),
-    closedTicket: ticket(acc.closedSum, acc.closed),
-    contractedRevenue: acc.closedSum,
-    revenueShare: rate(acc.closedSum, totals.contractedRevenue),
+    quoteTicket: meanMoney(acc.quoteSum, acc.proposals),
+    closedTicket: meanMoney(acc.closedSum, acc.closed),
+    contractedRevenue: money(acc.closedSum),
+    revenueShare: rate(money(acc.closedSum), totals.contractedRevenue),
     ...extra,
   };
 }
@@ -244,9 +245,9 @@ function summarize(rows: CommercialAnalysisRow[]): CommercialSummary {
     proposals: acc.proposals,
     closed: acc.closed,
     conversion: rate(acc.closed, acc.proposals),
-    quoteTicket: ticket(acc.quoteSum, acc.proposals),
-    closedTicket: ticket(acc.closedSum, acc.closed),
-    contractedRevenue: acc.closedSum,
+    quoteTicket: meanMoney(acc.quoteSum, acc.proposals),
+    closedTicket: meanMoney(acc.closedSum, acc.closed),
+    contractedRevenue: money(acc.closedSum),
   };
 }
 
@@ -292,16 +293,13 @@ function moneyLabel(value: number): string {
 }
 
 function priceBuckets(rows: CommercialAnalysisRow[]): { key: string; label: string; min: number; max: number | null }[] {
-  const values = [...new Set(rows.map((row) => row.totalAmount))].sort((a, b) => a - b);
-  if (values.length === 0) return [];
-  if (values.length === 1) {
-    return [{ key: "q1", label: moneyLabel(values[0]), min: values[0], max: values[0] }];
+  const unique = useIndicatorReports()
+    ? priceEdges(rows.map(row => asCents(row.totalAmount))).map(value => value / 100)
+    : priceEdges(rows.map(row => row.totalAmount));
+  if (!unique.length) return [];
+  if (unique.length === 1) {
+    return [{ key: "q1", label: moneyLabel(unique[0]), min: unique[0], max: unique[0] }];
   }
-  const sorted = rows.map((row) => row.totalAmount).sort((a, b) => a - b);
-  const at = (p: number) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1))];
-  const cuts = [at(0.25), at(0.5), at(0.75)].filter((value, index, list) => index === 0 || value > list[index - 1]);
-  const edges = [sorted[0], ...cuts, sorted[sorted.length - 1]];
-  const unique = edges.filter((value, index) => index === 0 || value > edges[index - 1]);
   const buckets: { key: string; label: string; min: number; max: number | null }[] = [];
   for (let i = 0; i < unique.length - 1; i += 1) {
     const min = unique[i];
@@ -397,7 +395,7 @@ function durationSegments(rows: CommercialAnalysisRow[]): CommercialSegment[] {
     if (hours && hours > 0) {
       acc.hours += hours;
       acc.hoursCount += 1;
-      if (row.approved) acc.rentalSum += row.basePrice;
+      if (row.approved) acc.rentalSum = addReportMoney(acc.rentalSum, row.basePrice);
     }
     map.set(key, acc);
   }
@@ -406,8 +404,8 @@ function durationSegments(rows: CommercialAnalysisRow[]): CommercialSegment[] {
       const acc = map.get(slot.key) ?? emptyAcc();
       return toSegment(slot.key, slot.label, acc, totals, {
         avgHours: ticket(acc.hours, acc.hoursCount),
-        revenuePerHour: acc.hours > 0 ? acc.closedSum / acc.hours : null,
-        rentalPerHour: acc.hours > 0 ? acc.rentalSum / acc.hours : null,
+        revenuePerHour: acc.hours > 0 ? money(acc.closedSum) / acc.hours : null,
+        rentalPerHour: acc.hours > 0 ? money(acc.rentalSum) / acc.hours : null,
       });
     })
     .filter((segment) => segment.proposals > 0);
@@ -434,7 +432,7 @@ function serviceSegments(rows: CommercialAnalysisRow[]): CommercialSegment[] {
         addRow(item.acc, row);
       }
       if (row.approved && line.amount !== null && line.amount !== undefined) {
-        item.acc.serviceRevenue += line.amount;
+        item.acc.serviceRevenue = addReportMoney(item.acc.serviceRevenue, line.amount);
         item.acc.serviceRevenueKnown = true;
       }
     }
@@ -443,7 +441,7 @@ function serviceSegments(rows: CommercialAnalysisRow[]): CommercialSegment[] {
     .map(([key, item]) =>
       toSegment(key, item.label, item.acc, totals, {
         adhesion: rate(item.acc.proposals, totals.proposals),
-        serviceRevenue: item.acc.serviceRevenueKnown ? item.acc.serviceRevenue : null,
+        serviceRevenue: item.acc.serviceRevenueKnown ? money(item.acc.serviceRevenue) : null,
         required: item.required,
       }),
     )
@@ -500,13 +498,14 @@ export function buildCommercialAnalysis(
   );
   dimensions.guests = groupBy(
     current,
-    GUEST_BUCKETS.map((bucket) => ({ key: bucket.key, label: GUEST_LABELS[bucket.key] })),
-    (row) => guestBucket(row.guestNumber),
+    [...GUEST_BUCKETS.map((bucket) => ({ key: bucket.key, label: GUEST_LABELS[bucket.key] })),
+      ...(useIndicatorReports() && current.some(row=>row.guestNumber==null)?[{ key:"unknown",label:"Sem informação" }]:[])],
+    (row) => useIndicatorReports()?guestRange(row.guestNumber):guestBucket(row.guestNumber),
   );
   dimensions.price = groupBy(
     current,
     prices.map((bucket) => ({ key: bucket.key, label: bucket.label })),
-    (row) => priceKey(row.totalAmount, prices),
+    (row) => priceKey(useIndicatorReports()?asCents(row.totalAmount)/100:row.totalAmount, prices),
   );
   dimensions.leadTime = groupBy(
     lead.considered,
@@ -521,7 +520,7 @@ export function buildCommercialAnalysis(
     const rowsInBucket = current.filter((row) => discountKey(row.discountPercent) === segment.key);
     return {
       ...segment,
-      discountAmount: rowsInBucket.reduce((sum, row) => sum + row.discountAmount, 0),
+      discountAmount: money(rowsInBucket.reduce((sum, row) => addReportMoney(sum, row.discountAmount), 0)),
     };
   });
   dimensions.duration = durationSegments(current);
