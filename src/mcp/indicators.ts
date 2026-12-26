@@ -233,6 +233,8 @@ export async function indicators(db: DB, s: Session, name: string, a: Args, stam
     if (available.includes("get_financial_summary")) definitions.push("flow por pagamento. cohort por evento aprovado. Contratado + crédito = aplicado + saldo. Antecipação anterior ao dia do evento. Sem atraso comprovado.");
     if (available.includes("get_lead_time")) definitions.push("get_lead_time (2.0): year da criação, basis=proposal. Dias civis até o evento de propostas aprovadas. Sem data de assinatura. Faixas 0–7, 8–30, 31–90 e 91+.");
     if (available.includes("get_visit_analytics")) definitions.push("get_visit_analytics (2.0): year da visita. Conversão = aprovadas / propostas distintas com visita vinculada já iniciada. Não comprova presença nem efeito da visita.");
+    if (available.includes("get_pricing")) definitions.push("get_pricing 2.2: tarifa base e efetiva por data em centavos. Piso separado. Não simula total.");
+    if (available.includes("get_service_catalog")) definitions.push("get_service_catalog 2.2: valores unitários, obrigatoriedade e menu em texto sob pedido. Confirme valores zero.");
     for(const op of available) if(agendaHints[op]) definitions.push(op+" "+agendaHints[op]);
     return { data: { available, definitions } };
   } catch (error) { if (error instanceof RangeError) throw new Failure("NO_COVERAGE"); throw error }

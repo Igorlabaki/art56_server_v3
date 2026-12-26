@@ -40,10 +40,11 @@ const category = {
   weekdays: "0,1,2,3,4,5,6",
   stay: false,
   minimumMinutes: 60,
+  minimumCents:null, publicEnabled:false,
 };
 const db = {
   venue: {
-    findFirst: async () => ({ id: "A", name: "Casa A", maxGuest: 120, hasOvernightStay: false, city: "SP" }),
+    findFirst: async () => ({ id: "A", name: "Casa A", maxGuest: 120, rentalCategoriesPublicEnabled:false, hasOvernightStay: false, city: "SP" }),
   },
   venueRentalCategory: { findMany: async () => [category] },
   venueRule: empty,
@@ -245,6 +246,15 @@ describe("MCP · synthetic pilot", () => {
         expect(availability.structuredContent.data.days).toHaveLength(180);
         const usage = await client.callTool({name:"get_occupancy", arguments:{year:2024,group:"timeBand",comparison:"previousYear"}});
         expect(usage.structuredContent.data.current.groups).toHaveLength(12);
+        const full={...expanded,pricing:true,services:true,scopes:[...expanded.scopes,"services:read"]};
+        auth.mockImplementation(async()=>full);
+        expect((await client.listTools()).tools).toHaveLength(11);
+        for(const name of ["get_pricing","get_service_catalog"]){
+          const result=await client.callTool({name,arguments:{mode:"catalog"}});
+          expect(result.structuredContent).toMatchObject({schemaVersion:"2.2",data:{complete:true}});
+        }
+        auth.mockResolvedValueOnce(full).mockResolvedValueOnce({...full,services:false});
+        expect((await post("tools/call",{name:"get_service_catalog",arguments:{mode:"catalog"}})).status).toBe(401);
         auth.mockResolvedValueOnce(expanded).mockResolvedValueOnce({...expanded,availability:false});
         expect((await post("tools/call",{name:"get_availability",arguments:dates})).status).toBe(401);
         expect(JSON.stringify(vi.mocked(rt.audit).mock.calls)).not.toContain(dates.start);

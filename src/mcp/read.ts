@@ -1,3 +1,4 @@
+import {readCatalog} from "./catalog";
 import {privateAgenda} from "./agenda";
 import { hints } from "./indicator-schemas";
 import {indicators} from "./indicators";
@@ -18,7 +19,7 @@ import {
   period,
   schemas,privateSchemas,
   sign,
-  tools,
+  registry,
   iso,
   bounded,
   safeCount,
@@ -136,7 +137,7 @@ export async function execute(db: DB, s: Session, name: string, input: unknown) 
           data: {
             tools: allowed(s).map((n) => ({
               name: n,
-              scopes: tools[n][1],
+              scopes: registry(s)[n][1],
               dimensions: n === "get_commercial_analytics" ? dimensions : [],
               options:
                 n === "get_commercial_analytics"
@@ -145,7 +146,7 @@ export async function execute(db: DB, s: Session, name: string, input: unknown) 
                     ? canQuote(s)
                       ? ["catalog", "quote"]
                       : ["catalog"]
-                    : n === "get_lead_time"
+                    : n === "get_service_catalog" ? ["catalog","menu"] : n === "get_lead_time"
                       ? ["proposal"]
                       : [],
             })),
@@ -155,7 +156,9 @@ export async function execute(db: DB, s: Session, name: string, input: unknown) 
         return definitions(s, a);
       case "get_business_context":
         return context(db, s, a);
+      case "get_service_catalog":
       case "get_pricing":
+        if(s.privateAR756) return readCatalog(db,s,a,name);
         return pricing(db, s, a);
       case "get_commercial_analytics":
         return sales(db, s, a);

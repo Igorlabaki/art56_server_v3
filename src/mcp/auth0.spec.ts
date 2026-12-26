@@ -17,7 +17,7 @@ it("only accepts a verified Google profile bound to the same signed subject and 
 });
 const action = require("../../scripts/mcp-auth0-action.cjs");
 
-it("restricts the private connector to its verified subject, PKCE and aggregate scopes", async () => {
+it("restricts the private connector to its verified subject, PKCE and delegated scopes", async () => {
   const privateAction = require("../../scripts/mcp-private-action.cjs");
   const resource = "https://art56-server-v3-git-mcp-ar756-private-igorlabakis-projects.vercel.app/mcp/v1";
   const ticket = "x".repeat(43);
@@ -25,7 +25,7 @@ it("restricts the private connector to its verified subject, PKCE and aggregate 
     client:{client_id:"tpc_cSQ7E53JWJsikkfBQswVj8"}, resource_server:{identifier:resource},
     secrets:{SUBJECT:"verified",EVENTHUB_USER:"user",BRIDGE_TOKEN:"test"},
     user:{user_id:"verified",email_verified:true},request:{query:{code_challenge_method:"S256",code_challenge:"test"}},
-    transaction:{requested_scopes:["context:read","commercial:read","finance:read","records:read","pricing:read"]},
+    transaction:{requested_scopes:["context:read","commercial:read","finance:read","records:read","pricing:read","services:read"]},
   };
   const api={access:{deny:vi.fn()},redirect:{canRedirect:()=>true,sendUserTo:vi.fn()},transaction:{setMetadata:vi.fn()}};
   const mock=vi.fn().mockResolvedValueOnce(Response.json({ticket,consentUrl:new URL(resource).origin+"/mcp/consent#"+ticket}));
@@ -38,7 +38,7 @@ it("restricts the private connector to its verified subject, PKCE and aggregate 
     expect(mock).not.toHaveBeenCalled();
     await privateAction.onExecutePostLogin(event,api);
     expect(JSON.parse(mock.mock.calls[0][1].body)).toMatchObject({
-      scopes:["context:read","commercial:read","finance:read"],modes:["analytics","finance"],
+      scopes:["context:read","commercial:read","finance:read","pricing:read","services:read"],modes:["analytics","finance"],
     });
     expect(api.redirect.sendUserTo).toHaveBeenCalledOnce();
   } finally {vi.unstubAllGlobals();}

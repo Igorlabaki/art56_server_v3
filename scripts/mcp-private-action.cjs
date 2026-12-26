@@ -30,7 +30,7 @@ exports.onExecutePostLogin = async (e,api) => {
   }
   if (!api.redirect.canRedirect() || e.request.query?.code_challenge_method !== "S256" ||
     !e.request.query?.code_challenge) return deny(api);
-  const scopes=["context:read","commercial:read","finance:read","agenda:read"].filter(s=>e.transaction.requested_scopes?.includes(s));
+  const scopes=["context:read","commercial:read","finance:read","agenda:read","pricing:read","services:read"].filter(s=>e.transaction.requested_scopes?.includes(s));
   if (!scopes.length) return deny(api);
   const modes=[];
   if(scopes.includes("commercial:read")) modes.push("analytics");

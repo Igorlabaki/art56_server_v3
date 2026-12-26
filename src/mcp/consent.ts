@@ -33,7 +33,7 @@ const pending = z
   })
   .strict();
 const choice = z
-  .object({ ticket, venueId: id.optional(), offer:id.optional(), availability:z.literal(true).optional(), occupancy:z.literal(true).optional(), commercialStudies: z.literal(true).optional(), action: z.enum(["preview", "allow", "cancel", "revoke"]) })
+  .object({ ticket, venueId: id.optional(), offer:id.optional(), pricing:z.literal(true).optional(), services:z.literal(true).optional(), availability:z.literal(true).optional(), occupancy:z.literal(true).optional(), commercialStudies: z.literal(true).optional(), action: z.enum(["preview", "allow", "cancel", "revoke"]) })
   .strict();
 type Ports = {
   features?: AgendaFeatures;
@@ -143,7 +143,7 @@ export function consentRouter({
     res.set("Cache-Control", "no-store");
     try {
       const userId = (req as AuthenticatedRequest).user.id;
-      const { ticket, venueId, action, commercialStudies, availability, occupancy, offer } = choice.parse(req.body);
+      const { ticket, venueId, action, commercialStudies, availability, occupancy, pricing, services, offer } = choice.parse(req.body);
       const key = prefix + "pending:" + digest(ticket);
       const raw = await store.get(key);
       if (typeof raw !== "string") {
@@ -163,7 +163,7 @@ export function consentRouter({
         request.expiresAt > now + 600 ||
         request.consentUntil <= now ||
         request.consentUntil > now + 30 * 86400 ||
-        !request.scopes.every((scope) => Object.values(tools).some((t) => t[1].includes(scope)))
+        !request.scopes.every((scope) => (binding && scope==="services:read") || Object.values(tools).some((t) => t[1].includes(scope)))
       ) {
         res.sendStatus(403);
         return;
@@ -195,12 +195,18 @@ export function consentRouter({
       // Bind the options shown to this ticket and recompute rights before accepting.
       const calendar = !!binding && request.scopes.includes("agenda:read") && venues.length===1;
       const rights = venues[0]?.permissions.split(",").map(p=>p.trim()) ?? [];
+      const catalog = !!binding && venues.length===1 && request.scopes.some(x=>x==="pricing:read" || x==="services:read");
       const offered = {
+        ...(catalog ? {
+          pricing: !!features.pricing && request.scopes.includes("pricing:read") && rights.includes("VIEW_VENUE_PRICES"),
+          services: !!features.services && request.scopes.includes("services:read") && rights.includes("VIEW_VENUE_SERVICES"),
+        } : {}),
         availability: calendar && !!features.availability && calendarReaders.some(r=>rights.includes(r)),
         occupancy: calendar && !!features.occupancy && rights.includes(reportReader),
       };
       const proof = digest("calendar-options",ticket,JSON.stringify(offered));
-      if ((availability || occupancy) && (action!=="allow" || offer!==proof ||
+      if ((availability || occupancy || pricing || services) && (action!=="allow" || offer!==proof ||
+          (pricing && !offered.pricing) || (services && !offered.services) ||
           (availability && !offered.availability) || (occupancy && !offered.occupancy))) {
         res.sendStatus(403);
         return;
@@ -210,20 +216,21 @@ export function consentRouter({
           clientId,
           resource,
           scopes: request.scopes,
-          ...(calendar ? {offered,offer:proof} : {}),
+          ...(calendar || catalog ? {offered,offer:proof} : {}),
           expiresAt: request.consentUntil,
           venues: venues.map((x) => ({ id: x.venue.id, name: x.venue.name })),
         });
         return;
       }
       const chosen = venues.find((row) => row.venue.id === venueId);
-      if (action === "allow" && (!chosen || (binding && request.scopes.every(x=>x==="agenda:read") && !availability && !occupancy))) {
+      if (action === "allow" && (!chosen || (binding && request.scopes.every(x=>["agenda:read","pricing:read","services:read"].includes(x)) && !pricing && !services && !availability && !occupancy))) {
         res.sendStatus(403);
         return;
       }
       const revision = randomUUID();
       const grant = {
         ...request,
+        ...(catalog ? { pricing: pricing===true, services: services===true } : {}),
         availability: availability===true,
         occupancy: occupancy===true,
         commercialStudies: !!binding && action === "allow" && commercialStudies === true &&

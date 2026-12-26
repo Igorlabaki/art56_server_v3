@@ -52,7 +52,7 @@ export async function context(db: DB, s: Session, a: Args) {
   if (!location) unavailable.push(missing("location", "not_provided"));
   async function page(section: string, right: string, load: () => Promise<{ id: string; name: string }[]>) {
     if (a.section && a.section !== section) return [];
-    if (!has(s, right)) {
+    if (s.privateAR756 || !has(s, right)) {
       ensure(!a.cursor, "STALE_CURSOR");
       unavailable.push(missing(section, "not_authorized"));
       return [];

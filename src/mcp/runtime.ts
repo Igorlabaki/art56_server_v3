@@ -16,6 +16,8 @@ const grantSchema = z.object({
   organizationId: id,
   sub: id,
   revision: id,
+  pricing: z.boolean().optional(),
+  services: z.boolean().optional(),
   availability: z.boolean().optional(),
   occupancy: z.boolean().optional(),
   commercialStudies: z.boolean().optional(),
@@ -107,6 +109,8 @@ export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter>
     organizationId: id.parse(required("PRIVATE_ORG_ID").trim()),
   } : undefined;
   const features = {
+    pricing: !!binding && process.env.EVENTHUB_MCP_PRIVATE_PRICING === "true",
+    services: !!binding && process.env.EVENTHUB_MCP_PRIVATE_SERVICES === "true",
     availability: !!binding && process.env.EVENTHUB_MCP_PRIVATE_AVAILABILITY === "true",
     occupancy: !!binding && process.env.EVENTHUB_MCP_PRIVATE_OCCUPANCY === "true",
   };
@@ -154,7 +158,7 @@ export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter>
       if (!parsed.success) return null;
       const g = parsed.data;
       if (binding && (!matchesPrivateGrant(binding, g) || g.expiresAt > Date.now()/1000 + privateConsentSeconds ||
-        g.scopes.some(scope => scope!=="agenda:read" && !privateScopes.includes(scope)) ||
+        g.scopes.some(scope => !["agenda:read","pricing:read","services:read"].includes(scope) && !privateScopes.includes(scope)) ||
         g.modes.some(mode => mode !== "analytics" && mode !== "finance"))) return null;
       if (previewSubject && (t.sub !== previewSubject || g.userId !== "mcp-fixture-user" ||
           !pilotVenue(g.venueId, g.organizationId))) return null;
@@ -178,10 +182,12 @@ export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter>
         select: { id: true, accessRevision: true, permissions: true, venue: { select: { name: true } } },
       });
       if (!membership || (binding && membership.venue.name !== "AR756")) return null;
-      const rights = effectiveRights(membership.permissions, g.rights, !!binding);
+      const rights = effectiveRights(membership.permissions, g.rights, !!binding, {pricing: features.pricing && g.pricing, services: features.services && g.services});
       if (!rights.includes("USE_MCP")) return null;
       return {
         privateAR756: !!binding,
+        pricing: features.pricing && g.pricing === true,
+        services: features.services && g.services === true,
         availability: features.availability && g.availability === true,
         occupancy: features.occupancy && g.occupancy === true,
         commercialStudies: !!binding && g.commercialStudies === true,

@@ -149,6 +149,13 @@ function applies(fee: SeasonalFee, date: Date) {
         Boolean(fee.affectedDays?.split(",").some((day) => day.trim().toLowerCase() === wallClockWeekdayEn(date) || day.trim() === "all"));
 }
 
+export function rentalUnitAdjustments(fees: SeasonalFee[], startDate: Date) {
+    const adjustments = fees.filter((fee) => applies(fee, startDate))
+        .map((fee) => ({ name: fee.title, percent: fee.type === "SURCHARGE" ? fee.fee : -fee.fee }));
+    const percent = adjustments.reduce((sum, fee) => sum + fee.percent, 100);
+    return { adjustments, percent };
+}
+
 export function calculateRentalAmounts(context: RentalContext, input: RentalInput,
     fees: SeasonalFee[], periods: { startDay: string; endDay: string; price: number }[]): RentalAmounts {
     const { category, startDate } = context;
@@ -161,9 +168,7 @@ export function calculateRentalAmounts(context: RentalContext, input: RentalInpu
     if ((input.exemptGuestCount || input.halfGuestCount) && category.unit !== "PER_PERSON" && category.unit !== "PER_PERSON_HOUR") {
         throw new HttpBadRequestError("Esta categoria não cobra a locação por pessoa.");
     }
-    const adjustments = fees.filter((fee) => applies(fee, startDate))
-        .map((fee) => ({ name: fee.title, percent: fee.type === "SURCHARGE" ? fee.fee : -fee.fee }));
-    const percent = adjustments.reduce((sum, fee) => sum + fee.percent, 100);
+    const { adjustments, percent } = rentalUnitAdjustments(fees, startDate);
     const quantity = rentalQuantity(context, category.unit, input);
     const subtotal = Math.round(category.rateCents * percent * quantity / (category.unit === "PER_HOUR" ? 6000 : 100));
     if (percent < 0 || !Number.isSafeInteger(subtotal)) throw new HttpBadRequestError("Confira os ajustes de preço desta categoria.");

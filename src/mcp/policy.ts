@@ -1,3 +1,4 @@
+import {catalogContracts} from "./catalog-schemas";
 import {compactContract} from "./compact-contract";
 import {agendaContracts,agendaHints} from "./agenda-schemas";
 import { dictionary } from "./metric-dictionary";
@@ -12,6 +13,8 @@ import definitions from "./contracts.json";
 export type DB = Prisma.TransactionClient;
 export type Session = {
   privateAR756?: boolean;
+  pricing?: boolean;
+  services?: boolean;
   availability?: boolean;
   occupancy?: boolean;
   commercialStudies?: boolean;
@@ -141,20 +144,27 @@ export const tools: Record<string, [string, string[], string[], string?]> = {
     "records",
   ],
 };
+const privateRegistry:typeof tools={...tools,
+  get_service_catalog:["Serviços ativos. Use menu com serviceRef sob pedido. Zero requer confirmação, nunca implica inclusão. Para continuar repita os filtros e cursor.",["services:read"],["VIEW_VENUE_SERVICES"]],
+  get_pricing:["Locação em centavos. Use date para tarifa efetiva. Piso separado, sem orçamento ou garantia de agenda. Continue com filtros e cursor.",["pricing:read"],["VIEW_VENUE_PRICES"]],
+};
+export const registry=(s:Session)=>s.privateAR756?privateRegistry:tools;
 export const sectionRights = {
   features: "VIEW_VENUE_AMENITIES", services: "VIEW_VENUE_SERVICES",
   rental_categories: "VIEW_VENUE_PRICES", rules: "VIEW_VENUE_RULES",
 } as const;
 export function sections(s: Session) {
+  if(s.privateAR756) return [];
   return Object.entries(sectionRights).filter(([,right]) => has(s,right)).map(([key]) => key);
 }
 // An older grant must not inherit new venue fields just because the role changes.
 const privateRights = new Set([
   "USE_MCP", "VIEW_VENUE_INFO", analysis, "VIEW_MCP_FINANCE", ...paymentReaders, ...calendarReaders,
 ]);
-export function effectiveRights(current: string, granted: string[], privatePilot: boolean) {
+export function effectiveRights(current: string, granted: string[], privatePilot: boolean, features:{pricing?:boolean;services?:boolean}={}) {
   const rights = current.split(",").map(right => right.trim()).filter(right =>
-    right && granted.includes(right) && (!privatePilot || privateRights.has(right)));
+    right && granted.includes(right) && (!privatePilot || privateRights.has(right) ||
+      (features.pricing && right===sectionRights.rental_categories) || (features.services && right===sectionRights.services)));
   return [...new Set(rights)].sort();
 }
 const alternatives: Record<string, readonly string[]> = {
@@ -167,20 +177,22 @@ const privateTools = new Set([
 ]);
 // The deployment gate is independent of permission to read the equivalent panel resource.
 export function permitted(s: Session, name: string) {
-  if (!Object.prototype.hasOwnProperty.call(tools, name)) return false;
+  if (!Object.prototype.hasOwnProperty.call(registry(s), name)) return false;
   if (s.privateAR756 && !privateTools.has(name) &&
+      !(name==="get_pricing" && s.pricing===true) &&
+      !(name==="get_service_catalog" && s.services===true) &&
       !(name==="get_availability" && s.availability===true) &&
       !(name==="get_occupancy" && s.occupancy===true) &&
       !(s.commercialStudies === true && (name === "get_lead_time" || name === "get_visit_analytics"))) return false;
-  const [, scopes, rights, mode] = tools[name];
+  const [, scopes, rights, mode] = registry(s)[name];
   const any = alternatives[name];
   return has(s, "USE_MCP", ...rights) &&
     scopes.every(scope => s.scopes.includes(scope)) &&
     (!mode || s.modes.includes(mode)) &&
     (!any || any.some(right => has(s,right)));
 }
-export const allowed = (s: Session) => Object.keys(tools).filter(name => permitted(s, name)).sort();
-export const canQuote = (s: Session) => permitted(s, "get_pricing") &&
+export const allowed = (s: Session) => Object.keys(registry(s)).filter(name => permitted(s, name)).sort();
+export const canQuote = (s: Session) => !s.privateAR756 && permitted(s, "get_pricing") &&
   s.modes.includes("quote") && quoteReaders.some(right => has(s,right));
 export function visibleMetrics(s: Session) {
   return Object.entries(dictionary).map(([group,entry]):[string,typeof entry] =>
@@ -225,15 +237,38 @@ function compile(defs:Record<string,object>, extendedOnly=false){return  Object.
     }),
 );
 }
-export const schemas=compile(definitions), privateSchemas={...schemas,...compile(indicatorContracts(),true),...compile(agendaContracts)};
+export const schemas=compile(definitions);
+const catalogSchemas=compile(catalogContracts);
+export const privateSchemas:typeof schemas={...schemas,...catalogSchemas,...compile(indicatorContracts(),true),...compile(agendaContracts)};
+// Specialize invariant fields in private responses before interning shared subtrees.
+function discoveryOutput(key:string,schema:object) {
+  const copy=structuredClone(schema) as {properties?:Record<string,object>,oneOf?:{properties:Record<string,object>}[],$defs:Record<string,object>};
+  const meta=/^get_(metric_definitions|data_capabilities|business_context)_out$/.test(key);
+  for (const {properties:p} of copy.oneOf ?? [copy]) {
+    if(!p) continue;
+    if(meta) Object.assign(p,{period:{const:null},unavailable:key==="get_business_context_out"?p.unavailable:{const:[]}});
+    if(meta || /^get_(lead_time|financial_summary|commercial_analytics)_out$/.test(key)) p.measures={const:[]};
+    if(key==="get_business_context_out") p.filtersApplied={const:{}};
+    Object.assign(p,{cacheStatus:{const:"bypass"},freshnessSeconds:{const:0},expiresAt:{const:null}});
+  }
+  const { $defs, ...root }=copy;
+  const needed:Record<string,object>={};
+  function visit(node:object) {
+    for(const [,id] of JSON.stringify(node).matchAll(/#\/\$defs\/(\w+)/g)) {
+      if(!needed[id]) {needed[id]=$defs[id];visit($defs[id]);}
+    }
+  }
+  visit(root);
+  return {...root,$defs:needed};
+}
 const compactOutputs=Object.fromEntries(Object.entries(privateSchemas)
   .filter(([key])=>key.endsWith("_out")).map(([key,value])=>{
-    const schema=compactContract(value.schema);
+    const schema=compactContract(discoveryOutput(key,value.schema));
     return [key,{schema}];
   }));
 // Project the same operation restrictions into discovery, without mutating shared schemas.
 function inputFor(s: Session, name: string, schema: object): object {
-  if (s.privateAR756 && agendaHints[name]) return schema;
+  if (s.privateAR756 && (agendaHints[name] || name==="get_pricing" || name==="get_service_catalog")) return schema;
   if (name === "get_metric_definitions") {
     const metrics = visibleMetrics(s);
     const groups = metrics.map(([group]) => group);
@@ -276,9 +311,9 @@ export function listTools(s: Session) {
   const catalog=s.privateAR756?privateSchemas:schemas;
   return allowed(s).map((name) => ({
     name,
-    description: s.privateAR756 && agendaHints[name] ? agendaHints[name] : name === "get_pricing" && !canQuote(s) ? "Consultar categorias do catálogo sem simulação." : tools[name][0]+(s.privateAR756 && hints[name]?" "+hints[name]:""),
+    description: s.privateAR756 && (name==="get_service_catalog" || name==="get_pricing") ? privateRegistry[name][0] : s.privateAR756 && agendaHints[name] ? agendaHints[name] : name === "get_pricing" && !canQuote(s) ? "Consultar categorias do catálogo sem simulação." : tools[name][0]+(s.privateAR756 && hints[name]?" "+hints[name]:""),
     inputSchema: inputFor(s, name, catalog[name + "_in"].schema),
-    outputSchema: (s.privateAR756 && (s.availability || s.occupancy) ? compactOutputs : catalog)[name + "_out"].schema,
+    outputSchema: (s.privateAR756 && (s.availability || s.occupancy || s.pricing || s.services) ? compactOutputs : catalog)[name + "_out"].schema,
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }));
 }

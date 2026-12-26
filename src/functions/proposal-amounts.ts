@@ -149,6 +149,11 @@ export async function adjustVenueUnitPrice(
     return { unitPrice, hasMonthlyRevenue: true };
 }
 
+export function effectivePricingModel(venue: VenueForAmounts, hasMonthlyRevenue: boolean) {
+    return venue.pricingModel === "PER_PERSON_HOUR" && venue.pricePerPersonHour && hasMonthlyRevenue
+        ? "PER_PERSON" : venue.pricingModel;
+}
+
 export function calcProposalAmounts(input: {
     venue: VenueForAmounts;
     unitPrice: number;
@@ -191,7 +196,7 @@ export function calcProposalAmounts(input: {
         : amounts;
 
     if ((venue.pricingModel === "PER_PERSON" && venue.pricePerPerson) ||
-        (venue.pricingModel === "PER_PERSON_HOUR" && venue.pricePerPersonHour && input.hasMonthlyRevenue)) {
+        (venue.pricingModel === "PER_PERSON_HOUR" && effectivePricingModel(venue, input.hasMonthlyRevenue) === "PER_PERSON")) {
         return withExtras(applyMinimum({
             basePrice: billableGuests * unitPrice,
             extraHoursQty: rawExtras - extraCourtesy,

@@ -1,3 +1,4 @@
+import { capabilities } from "./catalog-schemas";
 import definitions from "./contracts.json";
 
 const object = (properties: Record<string, object | undefined>, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
@@ -99,7 +100,7 @@ export function indicatorContracts() {
   }) } };
   for (const [name, [input, data]] of Object.entries(routes)) {
     const key = name + "_in", out = name + "_out";
-    const legacy = definitions[out as keyof typeof definitions] as typeof definitions.get_financial_summary_out;
+    const legacy = (name==="get_data_capabilities" ? capabilities : definitions[out as keyof typeof definitions]) as typeof definitions.get_financial_summary_out;
     defs[key + "Legacy"] = defs[key];
     defs[key] = { oneOf: [variants(input, false), variants(defs[key], true)] };
     const envelope = (changes: object) => ({ ...legacy, properties: { ...legacy.properties, ...changes } });
