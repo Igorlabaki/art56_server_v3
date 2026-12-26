@@ -44,17 +44,26 @@ export function privateIdentity(router:Router, opts:{
       if(!r.ok)throw Error();return r.json()
     }
     function button(label,run){const b=document.createElement("button");b.textContent=label;
-      b.onclick=()=>{buttons.replaceChildren();statusText.textContent="Aguarde…";run().catch(fail)};buttons.append(b)}
+      b.onclick=()=>{if(label==="Autorizar leitura" && buttons.querySelector("[required]") && !buttons.querySelector(":checked")){statusText.textContent="Marque uma opção de agenda ou cancele.";return}buttons.replaceChildren();statusText.textContent="Aguarde…";run().catch(fail)};buttons.append(b)}
     async function init(){
       if(!state||!ticket)throw Error();
       if(!proof){statusText.textContent="Confirme a conta Google vinculada ao seu cadastro da AR756 para revisar o acesso de leitura.";
         button("Confirmar com Google",async()=>location.replace((await post("identity",{state})).url));return}
       const p=await post("consent",{action:"preview"});
       if(p.venues.length!==1||p.venues[0].name!=="AR756")throw Error();
-      const names={"context:read":"perfil","commercial:read":"totais comerciais, antecedência dos orçamentos aprovados e estatísticas de visitas agendadas","finance:read":"recebimentos e saldos"};
+      const names={"agenda:read":"somente opções de agenda marcadas abaixo","context:read":"perfil","commercial:read":"totais comerciais, antecedência dos orçamentos aprovados e estatísticas de visitas agendadas","finance:read":"recebimentos e saldos"};
       statusText.textContent="Permitir que o ChatGPT consulte "+p.scopes.map(s=>names[s]).join(", ")+" da AR756 até "+new Date(p.expiresAt*1000).toLocaleString("pt-BR")+"? Os totais podem representar uma única ocorrência. Sem edição ou acesso a registros individuais. Substitui o consentimento anterior.";
+      const choices={};
+      for(const [key,label] of [["availability","Consultar conflitos de datas, horários e alternativas"],["occupancy","Analisar minutos de ocupação agregados"]]){
+        if(!p.offered?.[key])continue;
+        const line=document.createElement("label"),box=document.createElement("input");
+        box.type="checkbox";box.required=p.scopes.every(s=>s==="agenda:read");choices[key]=box;line.append(box," "+label);
+        buttons.append(line,document.createElement("br"));
+      }
+      if(p.scopes.every(s=>s==="agenda:read")&&!Object.keys(choices).length)throw Error();
       for(const [action,title] of [["allow","Autorizar leitura"],["cancel","Cancelar"],["revoke","Revogar acesso"]]){
         button(title,async()=>{await post("consent",{action,venueId:p.venues[0].id,
+          ...(action==="allow" && p.offer ? {offer:p.offer,...Object.fromEntries(Object.entries(choices).filter(([,box])=>box.checked).map(([key])=>[key,true]))}:{}),
           ...(action==="allow" && p.scopes.includes("commercial:read") ? {commercialStudies:true} : {})});
           const next=new URL("${new URL(issuer).origin}/continue");next.searchParams.set("state",state);location.replace(next.href)})}
     }init().catch(fail)</script></html>`);

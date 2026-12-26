@@ -1,3 +1,4 @@
+import {privateAgenda} from "./agenda";
 import { hints } from "./indicator-schemas";
 import {indicators} from "./indicators";
 import { randomUUID } from "node:crypto";
@@ -170,6 +171,7 @@ export async function execute(db: DB, s: Session, name: string, input: unknown) 
         return financial(db, s, a);
       case "get_occupancy":
       case "get_availability":
+        if(s.privateAR756) return privateAgenda(db,s,a,name,stamp);
         return schedule(db, s, a, name === "get_availability");
       default:
         throw new Failure("UNSUPPORTED");

@@ -1,3 +1,5 @@
+import {compactContract} from "./compact-contract";
+import {agendaContracts,agendaHints} from "./agenda-schemas";
 import { dictionary } from "./metric-dictionary";
 import { calendarReaders, paymentReaders, quoteReaders, reportReader as analysis } from "../use-cases/venue/read-permissions";
 import {indicatorContracts,hints,metricInput} from "./indicator-schemas";
@@ -10,6 +12,8 @@ import definitions from "./contracts.json";
 export type DB = Prisma.TransactionClient;
 export type Session = {
   privateAR756?: boolean;
+  availability?: boolean;
+  occupancy?: boolean;
   commercialStudies?: boolean;
   userId: string;
   venueId: string;
@@ -23,6 +27,15 @@ export type Session = {
   modes: string[];
 };
 export type Args = {
+  weekdays?: number[];
+  preferredDate?: string;
+  fromTime?: string;
+  untilTime?: string;
+  overnight?: boolean;
+  weekday?: number;
+  dayType?: string;
+  comparison?: string;
+  relative?: boolean;
   version?:"3.0";
   priceMode?:"panel"|"fixed";
   priceRange?:{min?:number,max?:number,minExclusive?:boolean,maxExclusive?:boolean};
@@ -137,7 +150,7 @@ export function sections(s: Session) {
 }
 // An older grant must not inherit new venue fields just because the role changes.
 const privateRights = new Set([
-  "USE_MCP", "VIEW_VENUE_INFO", analysis, "VIEW_MCP_FINANCE", ...paymentReaders,
+  "USE_MCP", "VIEW_VENUE_INFO", analysis, "VIEW_MCP_FINANCE", ...paymentReaders, ...calendarReaders,
 ]);
 export function effectiveRights(current: string, granted: string[], privatePilot: boolean) {
   const rights = current.split(",").map(right => right.trim()).filter(right =>
@@ -156,6 +169,8 @@ const privateTools = new Set([
 export function permitted(s: Session, name: string) {
   if (!Object.prototype.hasOwnProperty.call(tools, name)) return false;
   if (s.privateAR756 && !privateTools.has(name) &&
+      !(name==="get_availability" && s.availability===true) &&
+      !(name==="get_occupancy" && s.occupancy===true) &&
       !(s.commercialStudies === true && (name === "get_lead_time" || name === "get_visit_analytics"))) return false;
   const [, scopes, rights, mode] = tools[name];
   const any = alternatives[name];
@@ -168,10 +183,13 @@ export const allowed = (s: Session) => Object.keys(tools).filter(name => permitt
 export const canQuote = (s: Session) => permitted(s, "get_pricing") &&
   s.modes.includes("quote") && quoteReaders.some(right => has(s,right));
 export function visibleMetrics(s: Session) {
-  return Object.entries(dictionary).filter(([group, [tool]]) =>
+  return Object.entries(dictionary).map(([group,entry]):[string,typeof entry] =>
+    s.privateAR756 && group==="agenda" ? [group,[entry[0],entry[1],entry[2],{busyMinutes:"União em minutos, sem provisórios. Sem taxa vendável."}]] : [group,entry]
+  ).filter(([group, [tool]]) =>
     permitted(s, tool) && (group !== "pricing" || canQuote(s)));
 }
 export function authorizeArgs(s: Session, name: string, a: Args) {
+  if (s.privateAR756 && agendaHints[name]) return;
   if (name === "get_availability" && a.startTime) ensure(permitted(s,"get_pricing"), "UNSUPPORTED");
   if (name === "get_business_context" && a.section)
     ensure(sections(s).includes(a.section), "STALE_CURSOR");
@@ -207,9 +225,15 @@ function compile(defs:Record<string,object>, extendedOnly=false){return  Object.
     }),
 );
 }
-export const schemas=compile(definitions), privateSchemas={...schemas,...compile(indicatorContracts(),true)};
+export const schemas=compile(definitions), privateSchemas={...schemas,...compile(indicatorContracts(),true),...compile(agendaContracts)};
+const compactOutputs=Object.fromEntries(Object.entries(privateSchemas)
+  .filter(([key])=>key.endsWith("_out")).map(([key,value])=>{
+    const schema=compactContract(value.schema);
+    return [key,{schema}];
+  }));
 // Project the same operation restrictions into discovery, without mutating shared schemas.
 function inputFor(s: Session, name: string, schema: object): object {
+  if (s.privateAR756 && agendaHints[name]) return schema;
   if (name === "get_metric_definitions") {
     const metrics = visibleMetrics(s);
     const groups = metrics.map(([group]) => group);
@@ -252,9 +276,9 @@ export function listTools(s: Session) {
   const catalog=s.privateAR756?privateSchemas:schemas;
   return allowed(s).map((name) => ({
     name,
-    description: name === "get_pricing" && !canQuote(s) ? "Consultar categorias do catálogo sem simulação." : tools[name][0]+(s.privateAR756 && hints[name]?" "+hints[name]:""),
+    description: s.privateAR756 && agendaHints[name] ? agendaHints[name] : name === "get_pricing" && !canQuote(s) ? "Consultar categorias do catálogo sem simulação." : tools[name][0]+(s.privateAR756 && hints[name]?" "+hints[name]:""),
     inputSchema: inputFor(s, name, catalog[name + "_in"].schema),
-    outputSchema: catalog[name + "_out"].schema,
+    outputSchema: (s.privateAR756 && (s.availability || s.occupancy) ? compactOutputs : catalog)[name + "_out"].schema,
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }));
 }

@@ -1,3 +1,5 @@
+import {calendarReaders,reportReader} from "../use-cases/venue/read-permissions";
+import type {AgendaFeatures} from "./private-ar756";
 import type { ConsentStore } from "./policy-store";
 import express from "express";
 import { randomUUID, randomBytes, timingSafeEqual } from "node:crypto";
@@ -31,9 +33,10 @@ const pending = z
   })
   .strict();
 const choice = z
-  .object({ ticket, venueId: id.optional(), commercialStudies: z.literal(true).optional(), action: z.enum(["preview", "allow", "cancel", "revoke"]) })
+  .object({ ticket, venueId: id.optional(), offer:id.optional(), availability:z.literal(true).optional(), occupancy:z.literal(true).optional(), commercialStudies: z.literal(true).optional(), action: z.enum(["preview", "allow", "cancel", "revoke"]) })
   .strict();
 type Ports = {
+  features?: AgendaFeatures;
   google?: {client:string; secret:string};
   binding?: PrivateBinding;
   previewSubject?: string;
@@ -49,6 +52,7 @@ type Ports = {
 };
 // Only a trusted IdP bridge may create pending tickets. Browser cannot choose subject or scopes.
 export function consentRouter({
+  features={},
   google,
   binding,
   previewSubject,
@@ -77,7 +81,7 @@ export function consentRouter({
     try {
       if (req.params.step === "start") {
         const request = pending.parse(req.body);
-        if (binding && !privateConsent(binding, request, Math.floor(Date.now()/1000))) {
+        if (binding && !privateConsent(binding, request, Math.floor(Date.now()/1000), features)) {
           return void res.sendStatus(403);
         }
         if (previewSubject && (request.sub !== previewSubject || request.userId !== "mcp-fixture-user" ||
@@ -139,7 +143,7 @@ export function consentRouter({
     res.set("Cache-Control", "no-store");
     try {
       const userId = (req as AuthenticatedRequest).user.id;
-      const { ticket, venueId, action, commercialStudies } = choice.parse(req.body);
+      const { ticket, venueId, action, commercialStudies, availability, occupancy, offer } = choice.parse(req.body);
       const key = prefix + "pending:" + digest(ticket);
       const raw = await store.get(key);
       if (typeof raw !== "string") {
@@ -150,7 +154,7 @@ export function consentRouter({
       const now = Math.floor(Date.now() / 1000);
       if (
         userId !== request.userId ||
-        (binding && (!privateConsent(binding, request, now) || (venueId && venueId !== binding.venueId))) ||
+        (binding && (!privateConsent(binding, request, now, features) || (venueId && venueId !== binding.venueId))) ||
         (previewSubject && request.sub !== previewSubject) ||
         request.issuer !== issuer ||
         request.resource !== resource ||
@@ -188,24 +192,40 @@ export function consentRouter({
             .map((p) => p.trim())
             .includes("USE_MCP"),
       );
+      // Bind the options shown to this ticket and recompute rights before accepting.
+      const calendar = !!binding && request.scopes.includes("agenda:read") && venues.length===1;
+      const rights = venues[0]?.permissions.split(",").map(p=>p.trim()) ?? [];
+      const offered = {
+        availability: calendar && !!features.availability && calendarReaders.some(r=>rights.includes(r)),
+        occupancy: calendar && !!features.occupancy && rights.includes(reportReader),
+      };
+      const proof = digest("calendar-options",ticket,JSON.stringify(offered));
+      if ((availability || occupancy) && (action!=="allow" || offer!==proof ||
+          (availability && !offered.availability) || (occupancy && !offered.occupancy))) {
+        res.sendStatus(403);
+        return;
+      }
       if (action === "preview") {
         res.json({
           clientId,
           resource,
           scopes: request.scopes,
+          ...(calendar ? {offered,offer:proof} : {}),
           expiresAt: request.consentUntil,
           venues: venues.map((x) => ({ id: x.venue.id, name: x.venue.name })),
         });
         return;
       }
       const chosen = venues.find((row) => row.venue.id === venueId);
-      if (action === "allow" && !chosen) {
+      if (action === "allow" && (!chosen || (binding && request.scopes.every(x=>x==="agenda:read") && !availability && !occupancy))) {
         res.sendStatus(403);
         return;
       }
       const revision = randomUUID();
       const grant = {
         ...request,
+        availability: availability===true,
+        occupancy: occupancy===true,
         commercialStudies: !!binding && action === "allow" && commercialStudies === true &&
           request.scopes.includes("commercial:read") && request.modes.includes("analytics"),
         revision,

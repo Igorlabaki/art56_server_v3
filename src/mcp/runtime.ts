@@ -7,7 +7,7 @@ import { consentRouter, pilotVenue } from "./consent";
 import cors from "cors";
 import { createRouter, Runtime } from "./http";
 import { auth0Verifier } from "./auth0";
-import { matchesPrivateGrant, privateScopes, privateConsentSeconds } from "./private-ar756";
+import { matchesPrivateGrant, privateScopes, scopesFor, privateConsentSeconds } from "./private-ar756";
 
 const id = z.string().min(1).max(191);
 const grantSchema = z.object({
@@ -16,6 +16,8 @@ const grantSchema = z.object({
   organizationId: id,
   sub: id,
   revision: id,
+  availability: z.boolean().optional(),
+  occupancy: z.boolean().optional(),
   commercialStudies: z.boolean().optional(),
   issuer: id,
   clientId: id,
@@ -104,19 +106,23 @@ export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter>
     venueId: id.parse(required("PRIVATE_VENUE_ID").trim()),
     organizationId: id.parse(required("PRIVATE_ORG_ID").trim()),
   } : undefined;
+  const features = {
+    availability: !!binding && process.env.EVENTHUB_MCP_PRIVATE_AVAILABILITY === "true",
+    occupancy: !!binding && process.env.EVENTHUB_MCP_PRIVATE_OCCUPANCY === "true",
+  };
   const previewSubject = process.env.VERCEL_ENV === "preview" &&
     process.env.VERCEL_GIT_COMMIT_REF === "mcp-policy-state" &&
     resource === "https://art56-server-v3-git-mcp-policy-state-igorlabakis-projects.vercel.app/mcp/v1"
     ? required("TEST_SUBJECT").trim() : undefined;
   if (bridgeAuth.length < 32) throw new Error("Invalid bridge configuration");
   return {
-    supportedScopes: binding ? [...privateScopes, "offline_access"] : undefined,
+    supportedScopes: binding ? [...scopesFor(features), "offline_access"] : undefined,
     reader,
     issuer,
     resource,
     consent: consentRouter({
       google: binding ? { client:required("GOOGLE_CLIENT"), secret:required("GOOGLE_SECRET") } : undefined,
-      binding,
+      binding, features,
       previewSubject,
       reader,
       prefix,
@@ -148,7 +154,7 @@ export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter>
       if (!parsed.success) return null;
       const g = parsed.data;
       if (binding && (!matchesPrivateGrant(binding, g) || g.expiresAt > Date.now()/1000 + privateConsentSeconds ||
-        g.scopes.some(scope => !privateScopes.includes(scope)) ||
+        g.scopes.some(scope => scope!=="agenda:read" && !privateScopes.includes(scope)) ||
         g.modes.some(mode => mode !== "analytics" && mode !== "finance"))) return null;
       if (previewSubject && (t.sub !== previewSubject || g.userId !== "mcp-fixture-user" ||
           !pilotVenue(g.venueId, g.organizationId))) return null;
@@ -176,6 +182,8 @@ export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter>
       if (!rights.includes("USE_MCP")) return null;
       return {
         privateAR756: !!binding,
+        availability: features.availability && g.availability === true,
+        occupancy: features.occupancy && g.occupancy === true,
         commercialStudies: !!binding && g.commercialStudies === true,
         key,
         userId: g.userId,

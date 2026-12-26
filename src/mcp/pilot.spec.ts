@@ -237,6 +237,18 @@ describe("MCP · synthetic pilot", () => {
         expect(catalog.tools).toHaveLength(12);
         const profile = await client.callTool({ name: "get_business_context", arguments: {} });
         expect(profile.structuredContent.data.identity).toBe("Casa A");
+        const expanded = { ...session, privateAR756:true, availability:true, occupancy:true, commercialStudies:true };
+        auth.mockImplementation(async () => expanded);
+        expect((await client.listTools()).tools).toHaveLength(9);
+        const dates = { mode:"day", start:"2099-11-01", horizonDays:180 };
+        const availability = await client.callTool({name:"get_availability", arguments:dates});
+        expect(availability.structuredContent.data.days).toHaveLength(180);
+        const usage = await client.callTool({name:"get_occupancy", arguments:{year:2024,group:"timeBand",comparison:"previousYear"}});
+        expect(usage.structuredContent.data.current.groups).toHaveLength(12);
+        auth.mockResolvedValueOnce(expanded).mockResolvedValueOnce({...expanded,availability:false});
+        expect((await post("tools/call",{name:"get_availability",arguments:dates})).status).toBe(401);
+        expect(JSON.stringify(vi.mocked(rt.audit).mock.calls)).not.toContain(dates.start);
+        auth.mockImplementation(async (token:string) => token==="test" && !revoked ? session : null);
       } finally {
         await client.close();
       }

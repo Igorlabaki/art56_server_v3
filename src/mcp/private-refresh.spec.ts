@@ -1,7 +1,7 @@
 import {it,expect,vi} from "vitest";
 const action = require("../../scripts/mcp-private-action.cjs");
 
-it("rotates only the original private grant, without redirect or lifetime extension", async()=>{
+it.each([["context:read"],["context:read","agenda:read"]].map(scopes=>({scopes})))("rotates only the original private grant, without redirect or lifetime extension", async({scopes})=>{
   const resource="https://art56-server-v3-git-mcp-ar756-private-igorlabakis-projects.vercel.app/mcp/v1";
   const meta:Record<string,string>={}, rt:Record<string,string>={};
   const api={
@@ -12,7 +12,7 @@ it("rotates only the original private grant, without redirect or lifetime extens
   };
   const e={client:{client_id:"tpc_cSQ7E53JWJsikkfBQswVj8"},resource_server:{identifier:resource},
     user:{user_id:"s",email_verified:true},secrets:{SUBJECT:"s",EVENTHUB_USER:"u"},
-    transaction:{metadata:meta,requested_scopes:["context:read","offline_access"]},
+    transaction:{metadata:meta,requested_scopes:[...scopes,"offline_access"]},
     request:{query:{code_challenge_method:"S256",code_challenge:"test"}}};
   const ticket="a".repeat(43),grant="12345678-1234-4123-8123-123456789abc";
   const mock=vi.fn().mockResolvedValueOnce(Response.json({ticket,consentUrl:resource.split("/mcp/")[0]+"/mcp/consent#"+ticket}))
@@ -22,7 +22,7 @@ it("rotates only the original private grant, without redirect or lifetime extens
     await action.onExecutePostLogin(e,api);
     const request=JSON.parse(mock.mock.calls[0][1].body);
     expect(request.consentUntil-request.expiresAt).toBe(2592000-480);
-    expect(request.scopes).toEqual(["context:read"]);
+    expect(request.scopes).toEqual(scopes);
     await action.onContinuePostLogin(e,api);
     expect(rt).toEqual({eh_grant:grant,eh_until:String(request.consentUntil)});
     const refresh={...e,request:{},transaction:{protocol:"oauth2-refresh-token"},refresh_token:{metadata:{...rt}}};

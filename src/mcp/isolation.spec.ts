@@ -153,7 +153,7 @@ it("limits the preview to A and B with current membership and excludes C", async
 });
 
 it("keeps the private branch closed until configured and pins all four identity fields", async () => {
-  const { grant } = connect();
+  const { grant, token } = connect();
   vi.stubEnv("VERCEL_ENV","preview");
   vi.stubEnv("VERCEL_BRANCH_URL","api.example");
   vi.stubEnv("VERCEL_GIT_COMMIT_REF","mcp-ar756-private");
@@ -174,6 +174,25 @@ it("keeps the private branch closed until configured and pins all four identity 
   vi.stubEnv("EVENTHUB_MCP_PRIVATE_VENUE_ID",grant.venueId);
   const rt = runtime();
   const link = {id:"link", accessRevision:1, permissions:rights.join(","),venue:{name:"AR756"}};
+  vi.stubEnv("EVENTHUB_MCP_PRIVATE_AVAILABILITY","true");
+  vi.stubEnv("EVENTHUB_MCP_PRIVATE_OCCUPANCY","true");
+  const active=runtime();
+  expect(active.supportedScopes).toContain("agenda:read");
+  const agendaGrant={...grant,scopes:[...scopes,"agenda:read"],rights:[...rights,"VIEW_VENUE_EVENTS"]};
+  const agendaLink={...link,permissions:agendaGrant.rights.join(",")};
+  async function discover(server:typeof rt,choices:object,scope=agendaGrant.scopes.join(" "),membership=agendaLink){
+    mocks.get.mockResolvedValueOnce(JSON.stringify({...agendaGrant,...choices}));
+    mocks.token.mockResolvedValueOnce({...token,scope});
+    mocks.membership.mockResolvedValueOnce(membership);
+    return allowed((await server.authenticate("test"))!).filter(n=>n==="get_availability"||n==="get_occupancy");
+  }
+  const both={availability:true,occupancy:true};
+  expect(await discover(rt,both)).toEqual([]);
+  expect(await discover(active,{})).toEqual([]);
+  expect(await discover(active,both,token.scope)).toEqual([]);
+  expect(await discover(active,both,undefined,link)).toEqual(["get_occupancy"]);
+  expect(await discover(active,{availability:true})).toEqual(["get_availability"]);
+  expect(await discover(active,both)).toEqual(["get_availability","get_occupancy"]);
   vi.stubEnv("EVENTHUB_MCP_CONTROL_PIN", "wrong-credential");
   expect(() => runtime()).toThrow("Private deployment not configured");
   expect(rt.supportedScopes).toEqual([...scopes,"offline_access"]);
