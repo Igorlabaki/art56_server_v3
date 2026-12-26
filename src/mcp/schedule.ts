@@ -12,10 +12,8 @@ import {
   day,
   iso,
   today,
-  safeCount,
-  safeCell,
+  permitted,
   sign,
-  has,
 } from "./policy";
 
 type Span = { startDate: Date; endDate: Date; type: string };
@@ -47,7 +45,7 @@ export async function schedule(db: DB, s: Session, a: Args, availability: boolea
   if (availability) {
     ensure(a.start >= today() && (window === 0 || window === 4));
     if (window) {
-      ensure(has(s, "VIEW_VENUE_PRICES") && s.scopes.includes("pricing:read"), "UNSUPPORTED");
+      ensure(permitted(s, "get_pricing"), "UNSUPPORTED");
       const cats = bounded(
         await db.venueRentalCategory.findMany({
           where: { venueId, archivedAt: null },
@@ -149,7 +147,7 @@ export async function schedule(db: DB, s: Session, a: Args, availability: boolea
       minutes: total,
       sellable: null,
       inside: null,
-      series,
+      series: permitted(s, "get_availability") ? series : [],
       groups: bounded(
         [...groups.values()].sort((x, y) => x.year - y.year || x.key.localeCompare(y.key)),
         30,
@@ -177,7 +175,6 @@ export async function visits(db: DB, s: Session, a: Args) {
     }),
     2999,
   );
-  if (s.privateAR756) safeCount(visits.length);
   const ids = [...new Set(visits.flatMap((v) => (v.proposalId ? [v.proposalId] : [])))];
   const proposals = await db.proposal.findMany({
     where: { venueId, id: { in: ids } },
@@ -208,36 +205,25 @@ export async function visits(db: DB, s: Session, a: Args) {
     return Number.isFinite(closing) && closing > anchor;
   }).length;
   if (s.privateAR756) {
-    const showSplit = [held, upcoming, unlinked].every(safeCell);
-    const showRate = [considered, approved, considered - approved, visits.length - considered,
-      ...(showSplit ? [held - considered] : [])].every(safeCell);
-    // Never expose a small complement by subtracting a subgroup from a published total.
     return {
       period: p,
-      data: { considered: showRate ? considered : null, approved: showRate ? approved : null,
+      data: { considered, approved,
         closedBeforeVisit: null, withVisit: null, withoutVisit: null, medianSample: null },
       measures: [
         metric("scheduled", visits.length, visits.length, "count", null, "Visitas"),
-        ...(showSplit ? [
-          metric("started", held, visits.length, "count", null, "Visitas vinculadas"),
-          metric("future", upcoming, visits.length, "count", null, "Visitas vinculadas"),
-          metric("unlinked", unlinked, visits.length, "count", null, "Visitas"),
-        ] : []),
-        ...(showRate ? [metric("visitRate", rate, considered, "fraction", considered, "Propostas vinculadas")] : []),
+        metric("started", held, visits.length, "count", null, "Visitas vinculadas"),
+        metric("future", upcoming, visits.length, "count", null, "Visitas vinculadas"),
+        metric("unlinked", unlinked, visits.length, "count", null, "Visitas"),
+        metric("visitRate", rate, considered, "fraction", considered, "Propostas vinculadas"),
       ],
       unavailable: [
-        ...(!showSplit ? ["started", "future", "unlinked"].map(k => missing(k, "insufficient_sample")) : []),
-        ...(!showRate ? ["considered", "approved", "visitRate"].map(k => missing(k, "insufficient_sample")) :
-          !considered ? [missing("visitRate", "no_denominator")] : []),
+        ...(!considered ? [missing("visitRate", "no_denominator")] : []),
         ...["closedBeforeVisit", "medianSample", "medianDays", "withVisit", "withoutVisit"].map(k => missing(k, "not_authorized")),
       ],
       limitations: ["Totais por ano da visita. Iniciadas e futuras contam apenas vínculos. Não comprova presença nem causalidade.",
         "Conversão por proposta distinta com visita iniciada, inclusive aprovações anteriores. Sem comparação com propostas sem visita."],
     };
   }
-  [held, upcoming, unlinked, approved, considered - approved, closedBeforeVisit, medianSample].forEach(
-    safeCount,
-  );
   return {
     period: p,
     data: { considered, approved, closedBeforeVisit, withVisit: null, withoutVisit: null, medianSample },

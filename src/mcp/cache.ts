@@ -1,4 +1,4 @@
-import { Session, sign, schemas, ensure } from "./policy";
+import { Session, sign, schemas, ensure, permitted, authorizeArgs, Args } from "./policy";
 type Result = Record<string, unknown>;
 type Store = (...args: (string | number)[]) => Promise<unknown>;
 const eligible = [
@@ -19,12 +19,14 @@ export function cacheReader(store: Store) {
   ): Promise<Result> {
     if (s.privateAR756 || (input as {version?:string}|null)?.version==="3.0") return load();
     if (!eligible.includes(name) || !s.modes.includes("cache")) return load();
+    ensure(permitted(s, name), "UNSUPPORTED");
     ensure(schemas[name + "_in"].valid(input));
+    authorizeArgs(s, name, input as Args);
     const versionKey = "mcp:v2:revision:" + s.venueId;
     const version = await store("GET", versionKey).catch(() => null);
     if (typeof version !== "string" || !version) return load();
     const key =
-      "mcp:v2:data:" +
+      "mcp:v2:authorized-aggregates:data:" +
       sign(
         s,
         s.organizationId,

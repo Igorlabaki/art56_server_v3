@@ -1,3 +1,4 @@
+import { reportReader as REPORT_PERMISSION } from "../read-permissions";
 import { Venue } from "@prisma/client";
 import { HttpForbiddenError } from "../../../errors/errors-type/http-forbidden-error";
 import { HttpResourceNotFoundError } from "../../../errors/errors-type/http-resource-not-found-error";
@@ -5,7 +6,7 @@ import { HttpTokenError } from "../../../errors/errors-type/http-token-error";
 import { UserVenuePermissionRepositoryInterface } from "../../../repositories/interface/user-venue-permission-repository-interface";
 import { VenueRepositoryInterface } from "../../../repositories/interface/venue-repository-interface";
 
-export const REPORT_PERMISSION = "VIEW_VENUE_ANALYSIS";
+export { REPORT_PERMISSION };
 
 export class ReportAuthorizer {
     constructor(

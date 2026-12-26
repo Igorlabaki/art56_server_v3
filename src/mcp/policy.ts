@@ -1,4 +1,6 @@
-import {indicatorContracts,hints} from "./indicator-schemas";
+import { dictionary } from "./metric-dictionary";
+import { calendarReaders, paymentReaders, quoteReaders, reportReader as analysis } from "../use-cases/venue/read-permissions";
+import {indicatorContracts,hints,metricInput} from "./indicator-schemas";
 import Ajv from "ajv/dist/2020";
 import formats from "ajv-formats";
 import { createHmac } from "node:crypto";
@@ -60,8 +62,6 @@ export const sign = (s: Session, ...parts: unknown[]) =>
     .update(JSON.stringify([s.venueId, s.userId, s.grant, s.revision, ...parts]))
     .digest("base64url");
 export const has = (s: Session, ...rights: string[]) => rights.every((r) => s.rights.includes(r));
-const analysis = "VIEW_VENUE_ANALYSIS";
-const calendar = "VIEW_VENUE_CALENDAR";
 const commercial = "commercial:read";
 const agenda = "agenda:read";
 export const dimensions = [
@@ -84,7 +84,7 @@ export const tools: Record<string, [string, string[], string[], string?]> = {
   get_availability: [
     "Consultar conflitos registrados sem garantir reserva ou disponibilidade.",
     [agenda],
-    [calendar],
+    [],
   ],
   get_pricing: [
     "Consultar catálogo e simular orçamento em centavos sem salvar. Usar só referências do catálogo.",
@@ -94,7 +94,7 @@ export const tools: Record<string, [string, string[], string[], string?]> = {
   get_occupancy: [
     "Somar minutos da agenda por união, sem inferir horas vendáveis.",
     [agenda],
-    [calendar, analysis],
+    [analysis],
   ],
   get_commercial_analytics: [
     "Analisar propostas por data prevista, em centavos e frações.",
@@ -112,7 +112,7 @@ export const tools: Record<string, [string, string[], string[], string?]> = {
   get_service_analytics: [
     "Analisar serviços históricos sem inferir elegibilidade.",
     [commercial],
-    [analysis, "VIEW_VENUE_SERVICES"],
+    [analysis],
     "analytics",
   ],
   get_financial_summary: [
@@ -128,28 +128,62 @@ export const tools: Record<string, [string, string[], string[], string?]> = {
     "records",
   ],
 };
-export const canQuote = (s: Session) =>
-  s.modes.includes("quote") &&
-  (s.rights.includes("VIEW_VENUE_PROPOSALS") || s.rights.includes("EDIT_VENUE_INFO"));
+export const sectionRights = {
+  features: "VIEW_VENUE_AMENITIES", services: "VIEW_VENUE_SERVICES",
+  rental_categories: "VIEW_VENUE_PRICES", rules: "VIEW_VENUE_RULES",
+} as const;
+export function sections(s: Session) {
+  return Object.entries(sectionRights).filter(([,right]) => has(s,right)).map(([key]) => key);
+}
+// An older grant must not inherit new venue fields just because the role changes.
+const privateRights = new Set([
+  "USE_MCP", "VIEW_VENUE_INFO", analysis, "VIEW_MCP_FINANCE", ...paymentReaders,
+]);
+export function effectiveRights(current: string, granted: string[], privatePilot: boolean) {
+  const rights = current.split(",").map(right => right.trim()).filter(right =>
+    right && granted.includes(right) && (!privatePilot || privateRights.has(right)));
+  return [...new Set(rights)].sort();
+}
+const alternatives: Record<string, readonly string[]> = {
+  get_availability: calendarReaders,
+  get_financial_summary: paymentReaders,
+};
 const privateTools = new Set([
   "get_data_capabilities", "get_metric_definitions", "get_business_context",
   "get_commercial_analytics", "get_financial_summary",
 ]);
-export function allowed(s: Session) {
-  return Object.keys(tools)
-    .filter((n) => {
-      if (s.privateAR756 && !privateTools.has(n) &&
-          !(s.commercialStudies === true && (n === "get_lead_time" || n === "get_visit_analytics"))) return false;
-      const [, scopes, rights, mode] = tools[n];
-      return (
-        has(s, "USE_MCP", ...rights) &&
-        scopes.every((k) => s.scopes.includes(k)) &&
-        (!mode || s.modes.includes(mode)) &&
-        (mode !== "finance" ||
-          s.rights.some((k) => ["VIEW_PROPOSAL_PAYMENTS", "EDIT_PROPOSAL_PAYMENTS"].includes(k)))
-      );
-    })
-    .sort();
+// The deployment gate is independent of permission to read the equivalent panel resource.
+export function permitted(s: Session, name: string) {
+  if (!Object.prototype.hasOwnProperty.call(tools, name)) return false;
+  if (s.privateAR756 && !privateTools.has(name) &&
+      !(s.commercialStudies === true && (name === "get_lead_time" || name === "get_visit_analytics"))) return false;
+  const [, scopes, rights, mode] = tools[name];
+  const any = alternatives[name];
+  return has(s, "USE_MCP", ...rights) &&
+    scopes.every(scope => s.scopes.includes(scope)) &&
+    (!mode || s.modes.includes(mode)) &&
+    (!any || any.some(right => has(s,right)));
+}
+export const allowed = (s: Session) => Object.keys(tools).filter(name => permitted(s, name)).sort();
+export const canQuote = (s: Session) => permitted(s, "get_pricing") &&
+  s.modes.includes("quote") && quoteReaders.some(right => has(s,right));
+export function visibleMetrics(s: Session) {
+  return Object.entries(dictionary).filter(([group, [tool]]) =>
+    permitted(s, tool) && (group !== "pricing" || canQuote(s)));
+}
+export function authorizeArgs(s: Session, name: string, a: Args) {
+  if (name === "get_availability" && a.startTime) ensure(permitted(s,"get_pricing"), "UNSUPPORTED");
+  if (name === "get_business_context" && a.section)
+    ensure(sections(s).includes(a.section), "STALE_CURSOR");
+  if (name === "get_pricing" && a.mode === "quote") {
+    ensure(canQuote(s), "UNSUPPORTED");
+    if (a.optionalRefs !== undefined) ensure(has(s, sectionRights.services), "UNSUPPORTED");
+  }
+  // The panel's aggregate report does not include a dated list of appointments.
+  if (name === "get_occupancy" && !permitted(s, "get_availability"))
+    ensure(a.year !== undefined && !a.group && a.previousYear === undefined, "UNSUPPORTED");
+  if (name === "get_service_analytics" && !has(s,sectionRights.services))
+    ensure(!a.serviceRef && !a.group && !a.month, "UNSUPPORTED");
 }
 const ajv = new Ajv({ strict: false, ownProperties: true });
 formats(ajv);
@@ -174,12 +208,52 @@ function compile(defs:Record<string,object>, extendedOnly=false){return  Object.
 );
 }
 export const schemas=compile(definitions), privateSchemas={...schemas,...compile(indicatorContracts(),true)};
+// Project the same operation restrictions into discovery, without mutating shared schemas.
+function inputFor(s: Session, name: string, schema: object): object {
+  if (name === "get_metric_definitions") {
+    const metrics = visibleMetrics(s);
+    const groups = metrics.map(([group]) => group);
+    const keys = metrics.flatMap(([, entry]) => Object.keys(entry[3]));
+    return metricInput(groups, keys, !!s.privateAR756);
+  }
+  if (name === "get_pricing") {
+    const [catalog, quote] = definitions.get_pricing_in.oneOf;
+    if (!canQuote(s)) return catalog;
+    if (!has(s, sectionRights.services)) {
+      const { optionalRefs, ...properties } = quote.properties;
+      return { type:"object", oneOf:[catalog, {...quote,properties}] };
+    }
+  }
+  if (name === "get_business_context") {
+    const [base,page] = definitions.get_business_context_in.oneOf;
+    const visible = sections(s);
+    return visible.length ? {type:"object",oneOf:[base,{...page,properties:{
+      ...page.properties,section:{type:"string",enum:visible}
+    }}]} : base;
+  }
+  if (name === "get_occupancy" && !permitted(s, "get_availability")) {
+    const base = definitions.get_occupancy_in.oneOf[0];
+    const { year, month } = base.properties;
+    return {...base,properties:{year,month}};
+  }
+  if (name === "get_service_analytics" && !has(s,sectionRights.services)) {
+    const base = definitions.get_service_analytics_in;
+    const { year, category } = base.properties;
+    return {...base,properties:{year,category}};
+  }
+  if (name === "get_availability" && !permitted(s, "get_pricing")) {
+    const base = definitions.get_availability_in;
+    const { start,horizonDays } = base.properties;
+    return {...base,properties:{start,horizonDays}};
+  }
+  return schema;
+}
 export function listTools(s: Session) {
   const catalog=s.privateAR756?privateSchemas:schemas;
   return allowed(s).map((name) => ({
     name,
-    description: tools[name][0]+(s.privateAR756 && hints[name]?" "+hints[name]:""),
-    inputSchema: catalog[name + "_in"].schema,
+    description: name === "get_pricing" && !canQuote(s) ? "Consultar categorias do catálogo sem simulação." : tools[name][0]+(s.privateAR756 && hints[name]?" "+hints[name]:""),
+    inputSchema: inputFor(s, name, catalog[name + "_in"].schema),
     outputSchema: catalog[name + "_out"].schema,
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }));

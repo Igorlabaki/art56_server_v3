@@ -190,10 +190,12 @@ it("keeps the private branch closed until configured and pins all four identity 
       {contractedCents:100000,appliedCents:25000,outstandingCents:75000};
     expect(await execute(single,session,"get_financial_summary",args)).toMatchObject({
       data:{rows:expect.arrayContaining([expect.objectContaining({month:5,...expected})])}});
-    await expect(execute(single,normal,"get_financial_summary",args)).rejects.toThrow("SUPPRESSED");
+    const legacy = mode === "flow" ? {receivedCents:25000} : expected;
+    expect(await execute(single,normal,"get_financial_summary",args)).toMatchObject({
+      data:{rows:expect.arrayContaining([expect.objectContaining({month:5,...legacy})])}});
     await expect(execute(single,normal,"get_financial_summary",{...args,privateAR756:true})).rejects.toThrow("INVALID_ARGUMENT");
   }
-  await expect(execute(single,normal,"get_commercial_analytics",{year:2025})).rejects.toThrow("SUPPRESSED");
+  await expect(execute(single,normal,"get_commercial_analytics",{year:2025})).resolves.toHaveProperty("data");
   expect(await execute(single,session,"get_commercial_analytics",{year:2025})).toMatchObject({
     data:{current:{summary:{approvedCents:100000}}}});
   expect(allowed(session)).toEqual(["get_business_context","get_commercial_analytics",

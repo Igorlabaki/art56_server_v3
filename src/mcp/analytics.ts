@@ -8,8 +8,6 @@ import {
   bounded,
   sum,
   cents,
-  safeCount,
-  safeCell,
   metric,
   missing,
   period,
@@ -52,22 +50,18 @@ export function split(x: Sale): Record<string, string> {
     year: iso(x.startDate).slice(0, 4),
   };
 }
-function summarize(rows: Sale[], session?: Session) {
+function summarize(rows: Sale[]) {
   const approved = rows.filter((x) => x.approved),
     n = rows.length,
     c = approved.length;
   // Match the panel's accumulator. Round to cents only at the output boundary.
-  return summarizeTotals(n, c, sum(rows.map((x) => x.totalAmount)), sum(approved.map((x) => x.totalAmount)), session);
+  return summarizeTotals(n, c, sum(rows.map((x) => x.totalAmount)), sum(approved.map((x) => x.totalAmount)));
 }
-export function summarizeTotals(n: number, c: number, quoted: number, revenue: number, session?: Session) {
+export function summarizeTotals(n: number, c: number, quoted: number, revenue: number) {
   ensure(
     [n, c, cents(quoted), cents(revenue)].every(Number.isSafeInteger) && c >= 0 && n >= c,
     "INVALID_OUTPUT",
   );
-  if (session?.privateAR756 !== true) {
-    safeCount(c);
-    safeCount(n - c);
-  }
   return [
     metric("proposals", n, n),
     metric("closed", c, n),
@@ -78,14 +72,13 @@ export function summarizeTotals(n: number, c: number, quoted: number, revenue: n
     metric("contractedRevenue", cents(revenue), c, "BRL_cent"),
   ];
 }
-export function commercial(rows: Sale[], a: Args, session?: Session) {
+export function commercial(rows: Sale[], a: Args) {
   ensure(!a.secondary || (a.dimension && a.secondary !== a.dimension));
   const filters = a.filters || [];
   ensure(new Set(filters.map((x) => x.dimension)).size === filters.length);
   for (const f of filters) {
     ensure(options.includes(f.dimension + "=" + f.key), "UNSUPPORTED");
     const keep = rows.filter((x) => split(x)[f.dimension] === f.key);
-    summarize(rows.filter((x) => split(x)[f.dimension] !== f.key), session);
     rows = keep;
   }
   const groups = new Map<string, Sale[]>();
@@ -97,10 +90,10 @@ export function commercial(rows: Sale[], a: Args, session?: Session) {
       groups.get(key)!.push(x);
     }
   return {
-    summary: summarize(rows, session),
+    summary: summarize(rows),
     rows: bounded([...groups.keys()].sort(), 30).map((key) => ({
       key,
-      measures: summarize(groups.get(key)!, session),
+      measures: summarize(groups.get(key)!),
     })),
   };
 }
@@ -123,7 +116,7 @@ export async function sales(db: DB, s: Session, a: Args) {
       }),
       4999,
     );
-    return { period: p.period, ...commercial(rows, a, s) };
+    return { period: p.period, ...commercial(rows, a) };
   }
   const current = await read(window);
   let previous = null;
@@ -187,7 +180,6 @@ export async function financial(db: DB, s: Session, a: Args) {
   const rows = (a.month ? [a.month] : Array.from({ length: 12 }, (_, i) => i + 1)).map((month) => {
     const group = sales.filter((x) => x.startDate.getUTCMonth() + 1 === month);
     const entries = payments.filter((x) => x.paymentDate.getUTCMonth() + 1 === month);
-    if (s.privateAR756 !== true) safeCount(flow ? new Set(entries.map((x) => x.proposalId)).size : group.length);
     let contracted = 0,
       applied = 0,
       outstanding = 0,
@@ -252,24 +244,17 @@ export async function lead(db: DB, s: Session, a: Args) {
   const n = days.length,
     buckets = [0, 0, 0, 0];
   for (const x of days) buckets[x <= 7 ? 0 : x <= 30 ? 1 : x <= 90 ? 2 : 3]++;
-  safeCount(n);
-  const hideBuckets = s.privateAR756 && !buckets.every(safeCell);
-  const hideExcluded = s.privateAR756 && !safeCell(items.length - n);
-  if (!hideBuckets) buckets.forEach(safeCount);
-  if (!hideExcluded) safeCount(items.length - n);
   return {
     period: p,
     data: {
       considered: n,
-      excluded: hideExcluded ? null : items.length - n,
+      excluded: items.length - n,
       meanDays: n ? sum(days) / n : null,
       leadMedianDays: n ? (days[Math.floor(n / 2)] + days[Math.floor((n - 1) / 2)]) / 2 : null,
-      buckets: hideBuckets ? null : buckets,
+      buckets,
     },
     limitations: ["Ano de criação das propostas aprovadas. Dias civis até o evento, sem data de assinatura. Faixas 0–7, 8–30, 31–90 e 91+. Intervalos negativos excluídos."],
     unavailable: [
-      ...(hideBuckets ? [missing("buckets", "insufficient_sample")] : []),
-      ...(hideExcluded ? [missing("excluded", "insufficient_sample")] : []),
       ...(!n ? [missing("meanDays", "no_denominator"), missing("leadMedianDays", "no_denominator")] : []),
     ],
   };
@@ -324,13 +309,7 @@ export async function services(db: DB, s: Session, a: Args) {
   ensure(!a.serviceRef || groups.size, "NO_COVERAGE");
   const result = bounded([...groups.keys()].sort(), 30).map((k) => {
     const group = groups.get(k)!,
-      first = group[0],
-      segment = key(ids.get(first.proposalId)!);
-    const count = contracts.filter((x) => key(x) === segment).length;
-    const buyers = new Set(group.filter((x) => (x.amount ?? 0) > 0).map((x) => x.proposalId)).size;
-    safeCount(buyers);
-    safeCount(count - buyers);
-    safeCount(new Set(group.map((x) => x.proposalId)).size);
+      first = group[0];
     const complete = group.every((x) => x.amount !== null && x.amount >= 0);
     return {
       key: k,

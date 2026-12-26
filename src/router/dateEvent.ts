@@ -1,3 +1,4 @@
+import { calendarReaders as viewCalendar } from "../use-cases/venue/read-permissions";
 import { NextFunction, Request, Response, Router } from "express";
 import { AuthenticatedRequest } from "../types/authenticated-request";
 import { ensureAuthenticate } from "../middleware/ensureAuthenticate";
@@ -14,7 +15,6 @@ import { proposalAuditContext } from "../use-cases/venue-audit/proposal-audit";
 const dateEventRoutes = Router();
 dateEventRoutes.use(ensureAuthenticate);
 dateEventRoutes.use(proposalAuditContext);
-const viewCalendar = ["VIEW_VENUE_CALENDAR", "VIEW_PROPOSAL_DATES", "VIEW_VENUE_EVENTS"];
 const editCalendar = ["EDIT_VENUE_CALENDAR", "EDIT_PROPOSAL_DATES"];
 
 async function eventVenue(id: string) {

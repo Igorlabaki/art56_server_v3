@@ -52,7 +52,7 @@ export function privateIdentity(router:Router, opts:{
       const p=await post("consent",{action:"preview"});
       if(p.venues.length!==1||p.venues[0].name!=="AR756")throw Error();
       const names={"context:read":"perfil","commercial:read":"totais comerciais, antecedência dos orçamentos aprovados e estatísticas de visitas agendadas","finance:read":"recebimentos e saldos"};
-      statusText.textContent="Permitir que o ChatGPT consulte "+p.scopes.map(s=>names[s]).join(", ")+" da AR756 até "+new Date(p.expiresAt*1000).toLocaleString("pt-BR")+"? Sem edição ou acesso a registros individuais. Substitui o consentimento anterior.";
+      statusText.textContent="Permitir que o ChatGPT consulte "+p.scopes.map(s=>names[s]).join(", ")+" da AR756 até "+new Date(p.expiresAt*1000).toLocaleString("pt-BR")+"? Os totais podem representar uma única ocorrência. Sem edição ou acesso a registros individuais. Substitui o consentimento anterior.";
       for(const [action,title] of [["allow","Autorizar leitura"],["cancel","Cancelar"],["revoke","Revogar acesso"]]){
         button(title,async()=>{await post("consent",{action,venueId:p.venues[0].id,
           ...(action==="allow" && p.scopes.includes("commercial:read") ? {commercialStudies:true} : {})});

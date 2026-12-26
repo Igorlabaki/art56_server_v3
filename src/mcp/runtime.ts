@@ -1,3 +1,4 @@
+import { effectiveRights } from "./policy";
 import { PrismaClient } from "@prisma/client";
 import { createHash, createHmac } from "node:crypto";
 import { z } from "zod";
@@ -171,15 +172,8 @@ export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter>
         select: { id: true, accessRevision: true, permissions: true, venue: { select: { name: true } } },
       });
       if (!membership || (binding && membership.venue.name !== "AR756")) return null;
-      const rights = membership.permissions
-        .split(",")
-        .map((x) => x.trim())
-        .filter((x) => g.rights.includes(x) && (!binding || [
-          "USE_MCP", "VIEW_VENUE_INFO", "VIEW_VENUE_ANALYSIS", "VIEW_MCP_FINANCE",
-          "VIEW_PROPOSAL_PAYMENTS", "EDIT_PROPOSAL_PAYMENTS",
-        ].includes(x)))
-        .sort();
-      if (binding && !rights.includes("USE_MCP")) return null;
+      const rights = effectiveRights(membership.permissions, g.rights, !!binding);
+      if (!rights.includes("USE_MCP")) return null;
       return {
         privateAR756: !!binding,
         commercialStudies: !!binding && g.commercialStudies === true,

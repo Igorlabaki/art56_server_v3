@@ -1,3 +1,4 @@
+import { quoteReaders as QUOTE_PERMISSIONS } from "../venue/read-permissions";
 import { HttpForbiddenError } from "../../errors/errors-type/http-forbidden-error";
 import { HttpResourceNotFoundError } from "../../errors/errors-type/http-resource-not-found-error";
 import { HttpTokenError } from "../../errors/errors-type/http-token-error";
@@ -8,7 +9,6 @@ import { VenueRepositoryInterface } from "../../repositories/interface/venue-rep
 import prisma from "../../services/prisma-client";
 import { recordCommercialDenial } from "../venue-audit/proposal-audit";
 
-const QUOTE_PERMISSIONS = ["VIEW_VENUE_PROPOSALS", "EDIT_VENUE_INFO"];
 
 export interface PermissionDenial {
     log: string;

@@ -11,6 +11,7 @@ import {
   missing,
   bounded,
   canQuote,
+  sectionRights,
   period,
   today,
   cents,
@@ -87,16 +88,16 @@ export async function context(db: DB, s: Session, a: Args) {
       brand: null,
       media: [],
       officialLinks: [],
-      features: await page("features", "VIEW_VENUE_AMENITIES", () =>
+      features: await page("features", sectionRights.features, () =>
         db.venueAmenity.findMany({ where, select, orderBy, take }),
       ),
-      services: await page("services", "VIEW_VENUE_SERVICES", () =>
+      services: await page("services", sectionRights.services, () =>
         db.service.findMany({ where: { ...where, archivedAt: null }, select, orderBy, take }),
       ),
-      rentalCategories: await page("rental_categories", "VIEW_VENUE_PRICES", () =>
+      rentalCategories: await page("rental_categories", sectionRights.rental_categories, () =>
         db.venueRentalCategory.findMany({ where: { ...where, archivedAt: null }, select, orderBy, take }),
       ),
-      rules: await page("rules", "VIEW_VENUE_RULES", async () =>
+      rules: await page("rules", sectionRights.rules, async () =>
         (await db.venueRule.findMany({ where, select: { id: true, title: true }, orderBy, take })).map(
           (x) => ({ id: x.id, name: x.title || "Regra sem título" }),
         ),
@@ -116,14 +117,14 @@ export async function pricing(db: DB, s: Session, a: Args) {
     orderBy = { id: "asc" as const };
   const quote = a.mode === "quote";
   if (quote) ensure(canQuote(s) && a.date >= today(), "UNSUPPORTED");
-  const categories = bounded(await db.venueRentalCategory.findMany({ where, orderBy, take: 31 }), 30);
-  const services = has(s, "VIEW_VENUE_SERVICES")
+  const categories = bounded(await db.venueRentalCategory.findMany({ where, orderBy, take: 31, ...(!quote ? {select} : {}) }), 30);
+  const services = has(s, sectionRights.services)
     ? bounded(
         await db.service.findMany({
           where,
           orderBy,
           take: 31,
-          select: { ...select, venueId: true, price: true, pricingType: true },
+          select: { ...select, venueId: true, price: quote, pricingType: quote },
         }),
         30,
       )
@@ -138,7 +139,7 @@ export async function pricing(db: DB, s: Session, a: Args) {
       },
       unavailable: [
         missing("validUntil"),
-        ...(!has(s, "VIEW_VENUE_SERVICES") ? [missing("services", "not_authorized")] : []),
+        ...(!has(s, sectionRights.services) ? [missing("services", "not_authorized")] : []),
       ],
     };
   const category = categories.find((c) => sign(s, "rental_categories", c.id) === a.categoryRef);

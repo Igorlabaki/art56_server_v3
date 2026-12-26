@@ -7,6 +7,9 @@ import {
   DB,
   Session,
   allowed,
+  permitted,
+  visibleMetrics,
+  authorizeArgs,
   canQuote,
   dimensions,
   ensure,
@@ -23,82 +26,9 @@ import { options, sales, services, financial, lead, split } from "./analytics";
 import { context, pricing } from "./context";
 import { schedule, visits } from "./schedule";
 
-const dictionary: Record<string, [string, string, string, Record<string, string>]> = {
-  commercial: [
-    "get_commercial_analytics",
-    "startDate",
-    "Propostas por data prevista",
-    {
-      proposals: "Total de propostas",
-      closed: "Aprovadas",
-      unapproved: "Propostas menos aprovadas",
-      conversion: "Aprovadas / propostas",
-      quoteTicket: "Valor orçado / propostas",
-      closedTicket: "Valor aprovado / aprovadas",
-      contractedRevenue: "Soma dos valores aprovados",
-    },
-  ],
-  visits: [
-    "get_visit_analytics",
-    "visit",
-    "Visitas registradas",
-    {
-      scheduled: "Total agendado",
-      started: "Início passado",
-      future: "Início futuro",
-      unlinked: "Sem proposta vinculada",
-      visitRate: "Aprovadas / propostas vinculadas consideradas",
-      medianDays: "Mediana de dias até fechamento inferido",
-    },
-  ],
-  agenda: [
-    "get_occupancy",
-    "calendar",
-    "Agenda no intervalo",
-    {
-      busyMinutes: "União dos intervalos",
-      idleMinutes: "Grade menos união na grade",
-      occupancy: "Minutos ocupados vendáveis / minutos vendáveis",
-    },
-  ],
-  pricing: ["get_pricing", "quote", "Cenário informado", { quoteTotal: "Locação e extras escolhidos" }],
-  finance: [
-    "get_financial_summary",
-    "startDate",
-    "Contratos aprovados",
-    {
-      receivedCents: "Soma dos pagamentos",
-      contractedCents: "Valor contratado",
-      appliedCents: "Soma conciliada",
-      outstandingCents: "Saldo positivo por proposta",
-      creditCents: "Excedente por proposta",
-      overdueCents: "Saldo vencido comprovado",
-      receivedRatio: "Aplicado / contratado",
-    },
-  ],
-  services: [
-    "get_service_analytics",
-    "startDate",
-    "Contratos por serviço",
-    {
-      contracts: "Contratos aprovados",
-      eligible: "Elegíveis comprovados",
-      buyers: "Contratos com compra paga",
-      adherence: "Compradores / elegíveis",
-      revenueCents: "Soma das linhas históricas",
-    },
-  ],
-  lead_time: [
-    "get_lead_time",
-    "createdAt",
-    "Propostas aprovadas",
-    { meanDays: "Média de dias até evento", leadMedianDays: "Mediana de dias até evento" },
-  ],
-};
 function definitions(s: Session, a: Args) {
-  const entries = Object.entries(dictionary).flatMap(([group, [tool, base, population, metrics]]) => {
-    if (!allowed(s).includes(tool) || (a.group && group !== a.group) || (group === "pricing" && !canQuote(s)))
-      return [];
+  const entries = visibleMetrics(s).flatMap(([group, [, base, population, metrics]]) => {
+    if (a.group && group !== a.group) return [];
     return Object.entries(metrics)
       .filter(([key]) => !a.keys || a.keys.includes(key))
       .map(([key, formula]) => ({
@@ -185,9 +115,10 @@ async function records(db: DB, s: Session, a: Args) {
   };
 }
 export async function execute(db: DB, s: Session, name: string, input: unknown) {
-  ensure(allowed(s).includes(name), "UNSUPPORTED");
+  ensure(permitted(s, name), "UNSUPPORTED");
   const catalog=s.privateAR756?privateSchemas:schemas;
   ensure(catalog[name + "_in"].valid(input));
+  authorizeArgs(s, name, input as Args);
   if (s.privateAR756 && Object.prototype.hasOwnProperty.call(hints, name)) {
     const { version = "3.0", ...params } = input as Record<string, unknown>;
     input = version === "2.0" ? params : {

@@ -28,19 +28,26 @@ it("keeps earlier grants unchanged and expands only the two studies", async()=>{
     }
   }
 })
-it("uses civil creation year and hides the whole partition with a small cell",async()=>{
+it("uses civil creation year and keeps small buckets",async()=>{
   const db=dbFor([...Array(6).fill(row),{...row,startDate:new Date("2026-02-10")}])
   const result=await execute(db as unknown as DB,session,lead,params)
-  expect(result.data).toMatchObject({considered:7,leadMedianDays:7,buckets:null})
+  expect(result.data).toMatchObject({considered:7,leadMedianDays:7,buckets:[6,0,1,0]})
   expect(db.proposal.findMany.mock.calls[0][0].where).toMatchObject({venueId:"A",approved:true,
     createdAt:{gte:new Date("2025-01-01T03:00Z"),lt:new Date("2026-01-01T03:00Z")}})
   for(const change of [{basis:"contract"},{category:"OTHER"},{venueId:"B"}])
     await expect(execute(db as unknown as DB,session,lead,{...params,...change})).rejects.toThrow("INVALID_ARGUMENT")
 })
-it("does not inherit the private small group exception",async()=>{
-  const db=dbFor([row],[{proposalId:null,startDate:row.createdAt}]) as unknown as DB
-  await expect(execute(db,session,lead,params)).rejects.toThrow("SUPPRESSED")
-  await expect(execute(db,session,visits,{year:2025})).rejects.toThrow("SUPPRESSED")
+it.each([0,1,2,3,4,5,6])("returns authorized study aggregates with %i rows",async n=>{
+  const proposals=Array.from({length:n},(_,i)=>({...row,id:"p"+i,approved:i===0}))
+  const calendar=proposals.map(p=>({proposalId:p.id,startDate:new Date("2021-06-01")}))
+  const db=dbFor(proposals,calendar) as unknown as DB
+  const times=await execute(db,session,lead,params)
+  expect(times.data).toMatchObject({considered:n,excluded:0,buckets:[n,0,0,0],
+    meanDays:n?7:null,leadMedianDays:n?7:null})
+  const study=await execute(db,session,visits,{year:2021})
+  expect(study.data).toMatchObject({considered:n,approved:n?1:0})
+  expect(study.measures).toContainEqual(expect.objectContaining({key:"visitRate",value:n?1/n:null}))
+  expect(JSON.stringify(study)).not.toContain("insufficient_sample")
 })
 it("deduplicates proposals and does not read closing details",async()=>{
   const proposals=Array.from({length:10},(_,i)=>({id:"p"+i,approved:i<5}))
@@ -53,12 +60,12 @@ it("deduplicates proposals and does not read closing details",async()=>{
   expect(db.proposal.findMany.mock.calls[0][0].where.venueId).toBe("A")
   expect(db.dateEvent.findMany.mock.calls[0][0].where.venueId).toBe("A")
 })
-it("returns safe annual totals only when the complement is small",async()=>{
+it("shows the small complement but rejects inconsistent links",async()=>{
   const proposals=Array.from({length:6},(_,i)=>({id:"p"+i,approved:i===0}))
   const calendar=proposals.map(p=>({proposalId:p.id,startDate:new Date("2021-06-01")}))
   const db=dbFor(proposals,[...calendar,{proposalId:null,startDate:new Date("2021-07-01")}])
   const result=await execute(db as unknown as DB,session,visits,{year:2021})
-  expect(result.measures).toEqual([expect.objectContaining({key:"scheduled",value:7})])
-  expect(result.data).toMatchObject({considered:null,approved:null})
+  expect(result.measures).toContainEqual(expect.objectContaining({key:"unlinked",value:1}))
+  expect(result.data).toMatchObject({considered:6,approved:1})
   await expect(execute(dbFor([],calendar) as unknown as DB,session,visits,{year:2021})).rejects.toThrow("NO_COVERAGE")
 })

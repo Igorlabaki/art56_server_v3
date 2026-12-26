@@ -1,3 +1,4 @@
+import { paymentReaders as viewPayments, paymentEditors as editPayments } from "../use-cases/venue/read-permissions";
 import multer from "multer";
 import { Router } from "express";
 import { listPaymentFactory } from "../use-cases/payment/list-payment/factory-list-payment";
@@ -14,8 +15,6 @@ import { sendVenueFile } from "../services/venue-private-file";
 const paymentRoutes = Router();
 paymentRoutes.use(ensureAuthenticate);
 
-const editPayments = ["EDIT_PROPOSAL_PAYMENTS"];
-const viewPayments = ["VIEW_PROPOSAL_PAYMENTS", ...editPayments];
 
 async function paymentVenue(id: string) {
     const payment = await prisma.payment.findUnique({

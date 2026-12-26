@@ -21,6 +21,8 @@ const session: Session = {
     "USE_MCP",
     "VIEW_PROPOSAL_PAYMENTS",
     "VIEW_VENUE_AMENITIES",
+    "VIEW_VENUE_CALENDAR",
+    "VIEW_VENUE_SERVICES",
     "VIEW_VENUE_RULES",
     "VIEW_VENUE_PROPOSALS",
     ...new Set(Object.values(tools).flatMap((t) => t[2])),
@@ -124,7 +126,7 @@ describe("MCP · synthetic pilot", () => {
       run("pricing", { ...args, categoryRef: sign({ ...session, venueId: "B" }, "rental_categories", "c") }),
     ).rejects.toThrow();
   });
-  it("merges overlaps and suppresses small cells", () => {
+  it("merges overlaps and counts single sales", () => {
     const span = (m: number, type: string) => ({
       startDate: new Date(m * 60000),
       endDate: new Date((60 + m) * 60000),
@@ -139,7 +141,7 @@ describe("MCP · synthetic pilot", () => {
       eventCategory: "OTHER",
       trafficSource: "OTHER",
     };
-    expect(() => commercial([sale], {} as never)).toThrow("SUPPRESSED");
+    expect(commercial([sale], {} as never).summary.at(-1)?.value).toBe(10000);
     expect(commercial(Array(5).fill(sale), {} as never).summary.at(-1)?.value).toBe(50000);
   });
   it("serves authenticated HTTP, blocks spoofed tenant, origin and revocation in flight", { timeout: 30000 }, async () => {

@@ -76,20 +76,25 @@ function variants(schema: object, legacy: boolean): object {
   return object(properties, required.filter(k => k !== "version" && k !== "basis"));
 }
 
+export function metricInput(groups: string[], keys: string[], privatePilot: boolean) {
+  const [all, byGroup, byKey] = definitions.get_metric_definitions_in.oneOf;
+  const legacy = { type: "object", oneOf: groups.length ? [
+    all,
+    { ...byGroup, properties: { group: { enum: groups } } },
+    { ...byKey, properties: { keys: { ...byKey.properties.keys, items: { enum: keys } } } },
+  ] : [all] };
+  return privatePilot ? { type: "object", oneOf: [variants(meta,false),variants(legacy,true)] } : legacy;
+}
+
 export function indicatorContracts() {
   const defs: Record<string, object> = { ...definitions };
-  // Private studies expose annual aggregates only. Null means a protected cell, never zero.
-  const lead = definitions.get_lead_time_out;
+  // Private studies expose annual aggregates only.
   const visits = definitions.get_visit_analytics_out;
   defs.get_lead_time_in = object({
     year: { type: "integer", minimum: 2020, maximum: 2100 }, basis: { const: "proposal" }
   });
-  defs.get_lead_time_out = { ...lead, properties: { ...lead.properties, data: object({
-    ...lead.properties.data.properties, excluded: nullable(count),
-    buckets: nullable(lead.properties.data.properties.buckets)
-  }) } };
   defs.get_visit_analytics_out = { ...visits, properties: { ...visits.properties, data: object({
-    ...visits.properties.data.properties, considered: nullable(count), approved: nullable(count),
+    ...visits.properties.data.properties,
     closedBeforeVisit: nullable(count), medianSample: nullable(count)
   }) } };
   for (const [name, [input, data]] of Object.entries(routes)) {
