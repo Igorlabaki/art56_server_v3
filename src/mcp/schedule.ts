@@ -13,6 +13,7 @@ import {
   iso,
   today,
   safeCount,
+  safeCell,
   sign,
   has,
 } from "./policy";
@@ -176,13 +177,14 @@ export async function visits(db: DB, s: Session, a: Args) {
     }),
     2999,
   );
+  if (s.privateAR756) safeCount(visits.length);
   const ids = [...new Set(visits.flatMap((v) => (v.proposalId ? [v.proposalId] : [])))];
   const proposals = await db.proposal.findMany({
     where: { venueId, id: { in: ids } },
     select: { id: true, approved: true },
   });
   ensure(proposals.length === ids.length, "NO_COVERAGE");
-  const closings = bounded(
+  const closings = s.privateAR756 ? [] : bounded(
     await db.dateEvent.findMany({
       where: { venueId, proposalId: { in: ids }, type: { in: [...OCCUPANCY_GROUPS.events] } },
       select: { proposalId: true, createdAt: true, type: true },
@@ -194,7 +196,7 @@ export async function visits(db: DB, s: Session, a: Args) {
     result = buildVisitStudy({ visits, proposals, closings, now, year: a.year, comparison: [] });
   const { considered, approved, closedBeforeVisit, rate } = result.conversion;
   const { held, upcoming, unlinked } = result.visits;
-  const medianSample = ids.filter((id) => {
+  const medianSample = s.privateAR756 ? 0 : ids.filter((id) => {
     const anchor = Math.min(
       ...visits
         .filter((v) => v.proposalId === id && v.startDate < wallClockNow(now))
@@ -205,6 +207,34 @@ export async function visits(db: DB, s: Session, a: Args) {
     );
     return Number.isFinite(closing) && closing > anchor;
   }).length;
+  if (s.privateAR756) {
+    const showSplit = [held, upcoming, unlinked].every(safeCell);
+    const showRate = [considered, approved, considered - approved, visits.length - considered,
+      ...(showSplit ? [held - considered] : [])].every(safeCell);
+    // Never expose a small complement by subtracting a subgroup from a published total.
+    return {
+      period: p,
+      data: { considered: showRate ? considered : null, approved: showRate ? approved : null,
+        closedBeforeVisit: null, withVisit: null, withoutVisit: null, medianSample: null },
+      measures: [
+        metric("scheduled", visits.length, visits.length, "count", null, "Visitas"),
+        ...(showSplit ? [
+          metric("started", held, visits.length, "count", null, "Visitas vinculadas"),
+          metric("future", upcoming, visits.length, "count", null, "Visitas vinculadas"),
+          metric("unlinked", unlinked, visits.length, "count", null, "Visitas"),
+        ] : []),
+        ...(showRate ? [metric("visitRate", rate, considered, "fraction", considered, "Propostas vinculadas")] : []),
+      ],
+      unavailable: [
+        ...(!showSplit ? ["started", "future", "unlinked"].map(k => missing(k, "insufficient_sample")) : []),
+        ...(!showRate ? ["considered", "approved", "visitRate"].map(k => missing(k, "insufficient_sample")) :
+          !considered ? [missing("visitRate", "no_denominator")] : []),
+        ...["closedBeforeVisit", "medianSample", "medianDays", "withVisit", "withoutVisit"].map(k => missing(k, "not_authorized")),
+      ],
+      limitations: ["Totais por ano da visita. Iniciadas e futuras contam apenas vínculos. Não comprova presença nem causalidade.",
+        "Conversão por proposta distinta com visita iniciada, inclusive aprovações anteriores. Sem comparação com propostas sem visita."],
+    };
+  }
   [held, upcoming, unlinked, approved, considered - approved, closedBeforeVisit, medianSample].forEach(
     safeCount,
   );
@@ -225,6 +255,7 @@ export async function visits(db: DB, s: Session, a: Args) {
       ...(!medianSample ? [missing("medianDays")] : []),
       ...(!considered ? [missing("visitRate", "no_denominator")] : []),
     ],
-    limitations: ["Início inferido da agenda. Não comprova comparecimento ou causalidade."],
+    limitations: ["Ano da visita. Início inferido da agenda. Não comprova comparecimento ou causalidade.",
+      "Iniciadas e futuras contam apenas vínculos. Conversão por proposta distinta com visita iniciada, inclusive aprovações anteriores. Mediana até o primeiro fechamento inferido posterior à primeira visita, excluídos fechamentos anteriores ou simultâneos."],
   };
 }

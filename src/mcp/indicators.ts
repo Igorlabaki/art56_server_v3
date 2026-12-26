@@ -226,10 +226,12 @@ export async function indicators(db: DB, s: Session, name: string, a: Args, stam
   try {
     if (name === "get_financial_summary") return await finance(db, s, a, cutoff);
     if (name === "get_commercial_analytics") return await sales(db, s, a, cutoff);
-    const available = allowed(s).filter(n => ["get_commercial_analytics", "get_financial_summary"].includes(n));
+    const available = allowed(s).filter(n => ["get_commercial_analytics", "get_financial_summary", "get_lead_time", "get_visit_analytics"].includes(n));
     const definitions = ["Valores em centavos por registro. Frações sem arredondar. Nulo por denominador zero ou campo inaplicável. Datas civis em São Paulo."];
     if (available.includes("get_commercial_analytics")) definitions.push("createdAt para desempenho da safra criada, startDate para eventos. Conversão = aprovadas / propostas. Sem data de aprovação. perGuestCents usa só aprovadas com convidados positivos. Quartis por padrão, comparação fixa em 500000 e 1000000 centavos. Convidados 0-50, 51-100, 101-150, 151+.");
     if (available.includes("get_financial_summary")) definitions.push("flow por pagamento. cohort por evento aprovado. Contratado + crédito = aplicado + saldo. Antecipação anterior ao dia do evento. Sem atraso comprovado.");
+    if (available.includes("get_lead_time")) definitions.push("get_lead_time (2.0): year da criação, basis=proposal. Dias civis até o evento de propostas aprovadas. Sem data de assinatura. Faixas 0–7, 8–30, 31–90 e 91+.");
+    if (available.includes("get_visit_analytics")) definitions.push("get_visit_analytics (2.0): year da visita. Conversão = aprovadas / propostas distintas com visita vinculada já iniciada. Não comprova presença nem efeito da visita.");
     return { data: { available, definitions } };
   } catch (error) { if (error instanceof RangeError) throw new Failure("NO_COVERAGE"); throw error }
 }

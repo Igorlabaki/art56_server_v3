@@ -15,6 +15,7 @@ const grantSchema = z.object({
   organizationId: id,
   sub: id,
   revision: id,
+  commercialStudies: z.boolean().optional(),
   issuer: id,
   clientId: id,
   resource: z.string().url(),
@@ -181,6 +182,7 @@ export function runtime(): Runtime & { consent: ReturnType<typeof consentRouter>
       if (binding && !rights.includes("USE_MCP")) return null;
       return {
         privateAR756: !!binding,
+        commercialStudies: !!binding && g.commercialStudies === true,
         key,
         userId: g.userId,
         organizationId: g.organizationId,

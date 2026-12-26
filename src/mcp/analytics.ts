@@ -9,6 +9,7 @@ import {
   sum,
   cents,
   safeCount,
+  safeCell,
   metric,
   missing,
   period,
@@ -251,20 +252,26 @@ export async function lead(db: DB, s: Session, a: Args) {
   const n = days.length,
     buckets = [0, 0, 0, 0];
   for (const x of days) buckets[x <= 7 ? 0 : x <= 30 ? 1 : x <= 90 ? 2 : 3]++;
-  buckets.forEach(safeCount);
-  safeCount(items.length - n);
+  safeCount(n);
+  const hideBuckets = s.privateAR756 && !buckets.every(safeCell);
+  const hideExcluded = s.privateAR756 && !safeCell(items.length - n);
+  if (!hideBuckets) buckets.forEach(safeCount);
+  if (!hideExcluded) safeCount(items.length - n);
   return {
     period: p,
     data: {
       considered: n,
-      excluded: items.length - n,
+      excluded: hideExcluded ? null : items.length - n,
       meanDays: n ? sum(days) / n : null,
       leadMedianDays: n ? (days[Math.floor(n / 2)] + days[Math.floor((n - 1) / 2)]) / 2 : null,
-      buckets,
+      buckets: hideBuckets ? null : buckets,
     },
-    unavailable: n
-      ? []
-      : [missing("meanDays", "no_denominator"), missing("leadMedianDays", "no_denominator")],
+    limitations: ["Ano de criação das propostas aprovadas. Dias civis até o evento, sem data de assinatura. Faixas 0–7, 8–30, 31–90 e 91+. Intervalos negativos excluídos."],
+    unavailable: [
+      ...(hideBuckets ? [missing("buckets", "insufficient_sample")] : []),
+      ...(hideExcluded ? [missing("excluded", "insufficient_sample")] : []),
+      ...(!n ? [missing("meanDays", "no_denominator"), missing("leadMedianDays", "no_denominator")] : []),
+    ],
   };
 }
 

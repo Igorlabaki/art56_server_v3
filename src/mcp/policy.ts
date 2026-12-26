@@ -8,6 +8,7 @@ import definitions from "./contracts.json";
 export type DB = Prisma.TransactionClient;
 export type Session = {
   privateAR756?: boolean;
+  commercialStudies?: boolean;
   userId: string;
   venueId: string;
   organizationId: string;
@@ -107,7 +108,7 @@ export const tools: Record<string, [string, string[], string[], string?]> = {
     [analysis],
     "analytics",
   ],
-  get_lead_time: ["Dias entre criação da proposta aprovada e evento.", [commercial], [analysis], "analytics"],
+  get_lead_time: ["Ano de criação em São Paulo, somente propostas aprovadas. Use basis=proposal. Dias até o evento, não até a assinatura. Faixas em ordem: 0–7, 8–30, 31–90, 91+.", [commercial], [analysis], "analytics"],
   get_service_analytics: [
     "Analisar serviços históricos sem inferir elegibilidade.",
     [commercial],
@@ -137,7 +138,8 @@ const privateTools = new Set([
 export function allowed(s: Session) {
   return Object.keys(tools)
     .filter((n) => {
-      if (s.privateAR756 && !privateTools.has(n)) return false;
+      if (s.privateAR756 && !privateTools.has(n) &&
+          !(s.commercialStudies === true && (n === "get_lead_time" || n === "get_visit_analytics"))) return false;
       const [, scopes, rights, mode] = tools[n];
       return (
         has(s, "USE_MCP", ...rights) &&
@@ -153,7 +155,8 @@ const ajv = new Ajv({ strict: false, ownProperties: true });
 formats(ajv);
 function compile(defs:Record<string,object>, extendedOnly=false){return  Object.fromEntries(
   Object.keys(defs)
-    .filter((k) => /_(in|out)$/.test(k) && (!extendedOnly || !!hints[k.replace(/_(in|out)$/, "")]))
+    .filter((k) => /_(in|out)$/.test(k) && (!extendedOnly || !!hints[k.replace(/_(in|out)$/, "")] ||
+      /^get_(lead_time|visit_analytics)_/.test(k)))
     .map((k) => {
       const deps: Record<string, object> = {};
       function collect(obj: object) {
@@ -209,8 +212,9 @@ export function bounded<T>(items: T[], max = 999) {
 export const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
 export const cents = (v: number) => Math.round(v * 100);
 export function safeCount(n: number) {
-  ensure(n === 0 || n >= 5, "SUPPRESSED");
+  ensure(safeCell(n), "SUPPRESSED");
 }
+export const safeCell = (n: number) => n === 0 || n >= 5;
 export function metric(
   key: string,
   value: number | null,

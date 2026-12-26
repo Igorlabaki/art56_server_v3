@@ -31,7 +31,7 @@ const pending = z
   })
   .strict();
 const choice = z
-  .object({ ticket, venueId: id.optional(), action: z.enum(["preview", "allow", "cancel", "revoke"]) })
+  .object({ ticket, venueId: id.optional(), commercialStudies: z.literal(true).optional(), action: z.enum(["preview", "allow", "cancel", "revoke"]) })
   .strict();
 type Ports = {
   google?: {client:string; secret:string};
@@ -139,7 +139,7 @@ export function consentRouter({
     res.set("Cache-Control", "no-store");
     try {
       const userId = (req as AuthenticatedRequest).user.id;
-      const { ticket, venueId, action } = choice.parse(req.body);
+      const { ticket, venueId, action, commercialStudies } = choice.parse(req.body);
       const key = prefix + "pending:" + digest(ticket);
       const raw = await store.get(key);
       if (typeof raw !== "string") {
@@ -206,6 +206,8 @@ export function consentRouter({
       const revision = randomUUID();
       const grant = {
         ...request,
+        commercialStudies: !!binding && action === "allow" && commercialStudies === true &&
+          request.scopes.includes("commercial:read") && request.modes.includes("analytics"),
         revision,
         active: true,
         expiresAt: request.consentUntil,
